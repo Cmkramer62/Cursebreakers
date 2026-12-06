@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
@@ -21,20 +21,37 @@ public class CurseGameManagerClient : MonoBehaviour {
 
     IEnumerator Start() {
 
-        // Wait until the timer exists on this client
-        while(serverCurseManager == null) {
+        // Initial replicated state is available once the manager is network-spawned.
+        while(serverCurseManager == null || !serverCurseManager.IsSpawned) {
             serverCurseManager = FindFirstObjectByType<CurseGameManager>();
             yield return null;
         }
 
-        // Subscribe to changes
-        //serverCurseManager.goalCurseTrackedID.OnValueChanged += OnObjectChanged;
-        serverCurseManager.goalCurseIndex.OnValueChanged += OnNewCurseSpawn;
-        serverCurseManager.latestFalseCurseIndex.OnValueChanged += OnNewCurseSpawn;
+        serverCurseManager.occupiedCurseIndices.OnListChanged += OnOccupiedCurseIndicesChanged;
+        RemoveOccupiedProps();
+    }
 
-        OnNewCurseSpawn(0, serverCurseManager.goalCurseIndex.Value);
-        OnNewCurseSpawn(0, serverCurseManager.latestFalseCurseIndex.Value);
-    
+    private void OnDestroy() {
+        if(serverCurseManager != null && serverCurseManager.occupiedCurseIndices != null) {
+            serverCurseManager.occupiedCurseIndices.OnListChanged -= OnOccupiedCurseIndicesChanged;
+        }
+    }
+
+    private void OnOccupiedCurseIndicesChanged(NetworkListEvent<int> changeEvent) {
+        if(changeEvent.Type == NetworkListEvent<int>.EventType.Add) {
+            // Value is the shelf slot; Index is only its position in the occupied list.
+            RemovePropItem(changeEvent.Value);
+        }
+        else {
+            RemoveOccupiedProps();
+        }
+    }
+
+    private void RemoveOccupiedProps() {
+        // Replay the full state if spawning happened before we subscribed.
+        foreach(int index in serverCurseManager.occupiedCurseIndices) {
+            RemovePropItem(index);
+        }
     }
 
     [ContextMenu("Populate Spawn Points")]
@@ -48,24 +65,6 @@ public class CurseGameManagerClient : MonoBehaviour {
     #if UNITY_EDITOR
         UnityEditor.EditorUtility.SetDirty(this);
     #endif
-    }
-
-    void OnNewCurseSpawn(int oldIndex, int newIndex) {
-        Debug.Log("Saw index change. " + newIndex);
-        RemovePropItem(newIndex);
-
-        GameObject potentialGoalCurse = null;
-        if(serverCurseManager.goalCurse.Value.TryGet(out NetworkObject networkObject)) {
-            potentialGoalCurse = networkObject.gameObject;
-        }
-        if(potentialGoalCurse != null) {
-            //goalCurseImage.sprite = curseTypeSprites[potentialGoalCurse.GetComponentInChildren<CursedObject>().cursesList[0]]; // First curse reveal.
-            //goalCurseText.text = curseTypeSprites[potentialGoalCurse.GetComponentInChildren<CursedObject>().cursesList[0]].name.Split(' ')[1];
-           // objectivesScript.SetFreebieTrait(potentialGoalCurse.GetComponentInChildren<CursedObject>().cursesList[0]);
-           // SET AS MANY OBJECTIVES MARKED IN UI AS WE HAVE GIVING FREEBIES.
-        }
-        else Debug.Log("ERROR IN C-GAME MANAGER, COULD NOT GET GOALCURSE.");
-
     }
 
     private void RemovePropItem(int i) {

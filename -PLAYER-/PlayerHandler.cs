@@ -53,7 +53,35 @@ public class PlayerHandler : NetworkBehaviour {
     }
 
     private void OnSceneLoaded(Scene scene, LoadSceneMode mode) {
-        if(IsOwner) BeginSceneBinding(scene);
+        if(!IsOwner) return;
+
+        BeginSceneBinding(scene);
+        if(!IsServer) RequestSpawnPlacementServerRpc(scene.name);
+    }
+
+    [ServerRpc]
+    private void RequestSpawnPlacementServerRpc(string sceneName, ServerRpcParams serverRpcParams = default) {
+        ulong requestingClientId = serverRpcParams.Receive.SenderClientId;
+        if(requestingClientId != OwnerClientId) return;
+        Debug.Log($"Client {requestingClientId} confirmed scene '{sceneName}' loaded; waiting for its spawn manager.", this);
+        StartCoroutine(PlacePlayerAfterSceneLoad(sceneName, requestingClientId));
+    }
+
+    private IEnumerator PlacePlayerAfterSceneLoad(string sceneName, ulong clientId) {
+        float timeoutAt = Time.unscaledTime + 10f;
+        while(IsSpawned && Time.unscaledTime < timeoutAt) {
+            GameSpawnManager[] spawnManagers = FindObjectsByType<GameSpawnManager>(FindObjectsSortMode.None);
+            foreach(GameSpawnManager spawnManager in spawnManagers) {
+                if(spawnManager.IsSpawned && spawnManager.IsServer &&
+                   spawnManager.gameObject.scene.name == sceneName) {
+                    spawnManager.PlaceClientAtSpawn(clientId);
+                    yield break;
+                }
+            }
+            yield return null;
+        }
+
+        Debug.LogError($"Could not find a spawned GameSpawnManager for loaded scene '{sceneName}'.", this);
     }
 
     private void BeginSceneBinding(Scene scene) {
@@ -74,10 +102,25 @@ public class PlayerHandler : NetworkBehaviour {
 
     [ClientRpc]
     public void SetSpawnPositionClientRpc( Vector3 position, Quaternion rotation, ClientRpcParams clientRpcParams = default) {
-        GetComponent<CharacterController>().enabled = false;
-        //transform.SetPositionAndRotation(position, rotation);
-        transform.position = position;
-        GetComponent<CharacterController>().enabled = true;
+        Debug.Log($"Received spawn placement for client {OwnerClientId}: {position}.", this);
+        CharacterController controller = GetComponent<CharacterController>();
+        if(controller != null) controller.enabled = false;
+
+        ClientNetworkTransform networkTransform = GetComponent<ClientNetworkTransform>();
+        if(networkTransform != null) {
+            networkTransform.Teleport(position, transform.rotation, transform.localScale);
+        } else {
+            transform.SetPositionAndRotation(position, transform.rotation);
+        }
+
+        PlayerMovement movement = playerMovementScript != null
+            ? playerMovementScript
+            : GetComponentInChildren<PlayerMovement>();
+        if(movement != null) movement.ResetMovementVelocity();
+
+        if(controller != null) controller.enabled = true;
+        Physics.SyncTransforms();
+        Debug.Log($"Applied spawn placement for client {OwnerClientId}: {transform.position}.", this);
     }
 
     private void Update() {

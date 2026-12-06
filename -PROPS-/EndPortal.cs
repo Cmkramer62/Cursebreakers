@@ -59,13 +59,13 @@ public class EndPortal : MonoBehaviour {
         //saveSystem.SetMissionData(1, purificationScript.GetComponent<CurseGameManager>().timeSpent, purificationScript.GetComponent<Death>().lives.Value,
            // purificationScript.GetComponent<CurseGameManager>().timeSpotted, purificationScript.GetComponent<CurseGameManager>().longestChase, purificationScript.GetComponent<CurseGameManager>().purifyState);
 
-        portalAnimation.Play("WipeAwayAnim");
-        source.PlayOneShot(correctClip);
+        //portalAnimation.Play("WipeAwayAnim");
+        //source.PlayOneShot(correctClip);
         yield return new WaitForSeconds(.5f);
         ghostScript = GameObject.FindAnyObjectByType<Enemy>();
         ghostScript.allowedToMove.Value = false;
         for(int i = 0; i < ghostScript.gameObject.transform.childCount; i++) {
-            if(ghostScript.transform.GetChild(i).gameObject.activeSelf) {
+            if(ghostScript.transform.GetChild(i).gameObject.activeSelf && ghostScript.transform.GetChild(i).GetComponent<Animator>()) {
                 Debug.Log(ghostScript.transform.GetChild(i).name);
                 ghostScript.transform.GetChild(i).GetComponent<Animator>().SetTrigger("Death");
                 ghostScript.GetComponent<NavMeshAgent>().speed = 0;
@@ -76,6 +76,8 @@ public class EndPortal : MonoBehaviour {
         //ghostScript.GetComponent<Animator>().SetTrigger("Death");
             
         yield return new WaitForSeconds(7f);
+        sceneLoaderScene.StartLoadingScreen();
+        yield return new WaitForSeconds(1f);
         MultiplayerManager.Instance.LeaveGame();
 
     }

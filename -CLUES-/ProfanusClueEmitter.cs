@@ -42,7 +42,8 @@ public class ProfanusClueEmitter : MonoBehaviour {
     private bool initialDelayDone = false;
 
     public void ForceProfaneBloodEmission() {
-        StartCoroutine(EmitProfaneBlood());
+        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+            StartCoroutine(EmitProfaneBlood());
     }
 
     // Emitting the real EMF Clue. Only one on the whole map.
@@ -60,7 +61,8 @@ public class ProfanusClueEmitter : MonoBehaviour {
     }
 
     private void OnEnable() {
-        StartCoroutine(EmitBlood());
+        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+            StartCoroutine(EmitBlood());
     }
 
     private IEnumerator EmitBlood() {

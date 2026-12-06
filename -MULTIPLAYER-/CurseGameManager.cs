@@ -1,4 +1,4 @@
-using System.Collections;
+﻿using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
@@ -15,7 +15,15 @@ public class CurseGameManager : NetworkBehaviour {
 
     public int oddsSpawnRate = 3, curseSpawnBufferMax = 6, curseSpawnBuffer = 0;
 
-    public NetworkVariable<int> goalCurseIndex, latestFalseCurseIndex = new NetworkVariable<int>(-1);
+    public NetworkVariable<int> goalCurseIndex = new NetworkVariable<int>(-1);
+    public NetworkVariable<int> latestFalseCurseIndex = new NetworkVariable<int>(-1);
+
+    // Retain every occupied slot, including the goal, for current and late-joining clients.
+    public NetworkList<int> occupiedCurseIndices;
+
+    private void Awake() {
+        occupiedCurseIndices = new NetworkList<int>();
+    }
     //public NetworkVariable<ulong> goalCurseTrackedID = new NetworkVariable<ulong>();
     public NetworkVariable<NetworkObjectReference> goalCurse =
         new NetworkVariable<NetworkObjectReference>();
@@ -53,6 +61,8 @@ public class CurseGameManager : NetworkBehaviour {
 
         NetworkManager.OnClientConnectedCallback += OnClientConnected;
 
+        occupiedCurseIndices.Clear();
+
         goalCurseIndex.Value = UnityEngine.Random.Range(0, curseManagerClientScript.spawnPoints.Count);
 
         GameObject curse = GameObject.Instantiate(cursedObjectPrefabs[UnityEngine.Random.Range(0, cursedObjectPrefabs.Length)],
@@ -62,6 +72,7 @@ public class CurseGameManager : NetworkBehaviour {
         NetworkObject networkObject = curse.GetComponent<NetworkObject>();
         networkObject.Spawn();
         goalCurse.Value = networkObject;
+        occupiedCurseIndices.Add(goalCurseIndex.Value);
 
         if(randomizeCurse) {
             curse.GetComponentInChildren<CursedObject>().SetRandomGoal();
@@ -91,7 +102,7 @@ public class CurseGameManager : NetworkBehaviour {
                         newCurse.GetComponentInChildren<CursedObject>().SetRandomCurses();
                         curseSpawnBuffer = 0;
                         latestFalseCurseIndex.Value = i;
-                     //   RemovePropItem(i);
+                        occupiedCurseIndices.Add(i);
                     }
                 }
                 else curseSpawnBuffer++;

@@ -57,24 +57,42 @@ public class GhostVisionController : MonoBehaviour {
         Shader.PropertyToID("_GhostScreenPosition");
 
     private void OnEnable() {
-        GhostVisionRendererFeature.SetActive(true);
-
+        // Renderer intensity and shader globals survive scene changes.
+        // Stay off until Update finds a valid camera and ghost.
+        ghostScript = null;
+        ResetEffect();
         ScheduleNextAutomaticSurge();
     }
 
     private void OnDisable() {
+        ResetEffect();
+        ghostScript = null;
+    }
+
+    private void ResetEffect() {
+        currentIntensity = 0f;
+        surgeTimer = 0f;
+        GhostVisionRendererFeature.SetIntensity(0f);
         GhostVisionRendererFeature.SetActive(false);
+        Shader.SetGlobalVector(GhostScreenPositionID, new Vector4(-10f, -10f, -1f, 0f));
     }
 
     private void Update() {
-        if(playerCamera == null || ghost == null)
+        if(playerCamera == null || ghost == null) {
+            ResetEffect();
+            ghostScript = null;
             return;
-        else if(ghostScript == null) {
+        }
+        if(ghostScript == null) {
             ghostScript = ghost.GetComponentInParent<Enemy>();
         }
 
-        if(ghostScript == null)
+        if(ghostScript == null || !ghostScript.isActiveAndEnabled || !ghostScript.IsSpawned) {
+            ResetEffect();
             return;
+        }
+
+        GhostVisionRendererFeature.SetActive(true);
 
         if(automaticSurgesEnabled && surgesEnabled && Time.time >= nextAutomaticSurgeTime && currentIntensity >= minimumSurgeIntensity) {
             TriggerSurge();

@@ -39,7 +39,15 @@ public class ClothColliderRegistration : MonoBehaviour {
     }
 
     private IEnumerator WaitForNetworkSceneLoad() {
-        if(!gameObject.GetComponentInParent<PlayerHandler>().IsServer && SceneManager.GetActiveScene().isLoaded)
+        MultiplayerManager multiplayerManager = MultiplayerManager.Instance;
+        string hubSceneName = multiplayerManager != null ? multiplayerManager.hubSceneName : "Hub 1";
+        Scene activeScene = SceneManager.GetActiveScene();
+        bool loadingMatchFromHub = activeScene.name == hubSceneName &&
+            multiplayerManager != null && multiplayerManager.IsMatchTransitioning;
+
+        // The personal hub is already loaded before its local host starts.
+        // Wait only if a scene is still loading or the hub is transitioning into a match.
+        if(activeScene.isLoaded && !loadingMatchFromHub)
             yield break;
 
         bool sceneLoaded = false;

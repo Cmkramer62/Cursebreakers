@@ -8,6 +8,9 @@ using Dissonance;
 
 public class Death : NetworkBehaviour {
 
+    private const string LivingVoiceRoom = "Living";
+    private const string AfterlifeVoiceRoom = "Ghost";
+
     // Listen for lives on the CurseGameManagerClient.cs or UIManager.cs. Act accordingly upon life loss or gain for UI.
     public NetworkVariable<int> lives = new NetworkVariable<int>(3);
     public NetworkVariable<bool> afterlifePlayer = new NetworkVariable<bool>(false);
@@ -44,12 +47,37 @@ public class Death : NetworkBehaviour {
 
     public PurificationManager purificationManagerScript;
     private int lastStoredTool = 0;
+    private Coroutine voiceRoomBindingRoutine;
+    private Coroutine jumpscareRoutine;
+    private float normalJumpscareLightIntensity;
+    private NetworkVariable<NetworkObjectReference> deadBodyReference =
+        new NetworkVariable<NetworkObjectReference>(new NetworkObjectReference((NetworkObject)null));
 
     public override void OnNetworkSpawn() {        
         afterlifePlayer.OnValueChanged += OnAfterlifeChanged;
         lives.OnValueChanged += OnLifeChanged;
 
+        // Dissonance's broadcast and receipt triggers are shared scene components.
+        // Initialize this client's voice room from its own synchronized afterlife state.
+        if(IsOwner) {
+            normalJumpscareLightIntensity = jumpscareLight.intensity;
+            SetVoiceRoom(afterlifePlayer.Value);
+        }
+
         StartCoroutine(FindClientGameManager());
+    }
+
+    public override void OnNetworkDespawn() {
+        afterlifePlayer.OnValueChanged -= OnAfterlifeChanged;
+        lives.OnValueChanged -= OnLifeChanged;
+        StopAllCoroutines();
+        voiceRoomBindingRoutine = null;
+        jumpscareRoutine = null;
+        if(IsServer && playerDeadBody != null) {
+            NetworkObject body = playerDeadBody.GetComponent<NetworkObject>();
+            if(body.IsSpawned) body.Despawn();
+        }
+        base.OnNetworkDespawn();
     }
 
     // The OnNetworkSpawn occurs before the scene has fully loaded. So we wait until it has, and find what we need.
@@ -86,6 +114,10 @@ public class Death : NetworkBehaviour {
 
     #region AFTERLIFE
     public void OnAfterlifeChanged(bool oldValue, bool newValue) {
+        // Every client observes every player's NetworkVariable. Only the local player's
+        // state should change this client's shared Dissonance room membership.
+        if(IsOwner) SetVoiceRoom(newValue);
+
         playerArmsAnimator.SetBool("Afterlife", newValue);
 
         GetComponentInChildren<PlayerMovement>().GetComponentInChildren<GroundChecker>().afterlife = newValue;
@@ -93,24 +125,52 @@ public class Death : NetworkBehaviour {
     }
 
     private void OnLifeChanged(int valueOld, int valueNew) {
+        if(!IsOwner) return;
         if(valueOld == 0 && valueNew == 1) {
             SetRevivalPerms();
             // reviving = true;
             StartCoroutine(ReturnToBodyCoroutine());
         }
 
-        if(valueNew == 0) {
-            // turn off mic.
-            GameObject.FindAnyObjectByType<VoiceBroadcastTrigger>().enabled = false;
-        }
-        else {
-            // turn on mic.
-            GameObject.FindAnyObjectByType<VoiceBroadcastTrigger>().enabled = true;
+    }
 
+    private void SetVoiceRoom(bool isAfterlife) {
+        if(!IsOwner) return;
+
+        string roomName = isAfterlife ? AfterlifeVoiceRoom : LivingVoiceRoom;
+        VoiceBroadcastTrigger broadcast = FindAnyObjectByType<VoiceBroadcastTrigger>();
+        VoiceReceiptTrigger receipt = FindAnyObjectByType<VoiceReceiptTrigger>();
+
+        if(broadcast == null || receipt == null) {
+            // Player network objects can spawn before the scene's Dissonance setup.
+            if(voiceRoomBindingRoutine == null)
+                voiceRoomBindingRoutine = StartCoroutine(WaitForVoiceTriggers());
+            return;
         }
+
+        broadcast.RoomName = roomName;
+        receipt.RoomName = roomName;
+    }
+
+    private IEnumerator WaitForVoiceTriggers() {
+        while(IsSpawned && IsOwner &&
+              (FindAnyObjectByType<VoiceBroadcastTrigger>() == null ||
+               FindAnyObjectByType<VoiceReceiptTrigger>() == null)) {
+            yield return null;
+        }
+
+        voiceRoomBindingRoutine = null;
+        if(IsSpawned && IsOwner) SetVoiceRoom(afterlifePlayer.Value);
     }
 
     private IEnumerator ReturnToBodyCoroutine() {
+        // The life update can arrive before the body spawn/reference on this client.
+        NetworkObject body;
+        while(!deadBodyReference.Value.TryGet(out body, NetworkManager)) {
+            if(!IsSpawned) yield break;
+            yield return null;
+        }
+        playerDeadBody = body.gameObject;
         Vector3 startPosition = transform.position;
         float elapsed = 0f;
         while(elapsed < returnDuration) {
@@ -136,7 +196,7 @@ public class Death : NetworkBehaviour {
         // Restore player control here
         // Finish your transformation back into the player here
        
-        afterlifePlayer.Value = false;
+        RequestAfterLifeBoolChangeServerRpc(false);
         // UI manager will hear this and take 1.3 seconds to fade to black. We mimic that time and then return control.
         StartCoroutine(UndoAfterlifeEffects());
         
@@ -147,7 +207,9 @@ public class Death : NetworkBehaviour {
         SetPlayerPerms(true);
         GetComponent<PlayerHandler>().cameraReference.GetComponent<CameraEffectsManager>().NormalLayers();
         GetComponent<PlayerHandler>().cameraReference.GetComponent<CameraEffectsManager>().NormalEffects();
-        GameObject.Destroy(playerDeadBody);
+        UndoJumpscareEffects();
+        DespawnDeadBodyServerRpc();
+        playerDeadBody = null;
         if(storedClipA != null) AudioController.FadeToAnother(this, musicSourceA, .5f, storedClipA, storedVolumeA);
         else AudioController.FadeOutAudio(this, musicSourceA, .5f);
         if(storedClipB != null) AudioController.FadeToAnother(this, musicSourceB, .5f, storedClipB, storedVolumeB);
@@ -158,77 +220,52 @@ public class Death : NetworkBehaviour {
     #endregion
 
 
-    // Ghost calls this. Always server.
-    // Client side UIManager.cs handles local visuals.
+    // Both server-driven ghost attacks and owner-driven Angel/interaction damage
+    // use the same authoritative life update and owner-only presentation.
     public void LoseLife(bool ghostAttack) {
-        AssignPurificationReference();
-
-        threeDimAudioSource.PlayOneShot(hitDamageClip);
-        if(playerController.GetComponent<PlayerMovement>().isHiding) {
-            foreach(HidingSpot spot in GameObject.FindObjectsByType<HidingSpot>(FindObjectsSortMode.None)) {
-                if(spot.hidingHere.Value && spot.MatchesPlayer(NetworkManager.Singleton.LocalClientId)) {
-                    spot.Unhide();
-                }
-            }
-        }
-        int whatLivesWillBe = lives.Value - 1;
-        LoseLifeServerRpc(); // may take time to register the rpc after this.
-        threeDimAudioSource.PlayOneShot(stingerClips[whatLivesWillBe]); // I inverted this, invert the sound list.
-
-        if(whatLivesWillBe == 0) {
-            GetComponent<Animator>().SetBool("Dead", true); // Synced?
-            if(ghostAttack) playerArmsAnimator.SetTrigger("DyingFromGhost");
-            else playerArmsAnimator.SetTrigger("DyingFromAngel");
-            SetPlayerPerms(false);
-            // Jumpscare visuals IF ghostAttack. ISOLATE JUMPSCARE CODE TO ONLY BE WHAT'S NEEDED FOR ANIMATIONS.
-            // Then set animator of player to dead bool.
-            // Player cannot move temporarily. This and the 2 above happen simultaneously.
-
-            Jumpscare(!ghostAttack);
-            // Animation plays of player falling down from first person point of view... Camera effects...Darkness.
-            // More camera effects..glowing green flame spiritual energy. You now are ghost above your body.
-            // UI looks different. Toolbar only has Nihil. Stamina is green hued.
-
-            // IF there are more lives/people left, then transition to a ghost. Otherwise...death UI?
-            if(purificationManagerScript.totalLives.Value >= 2) {
-                StartCoroutine(AfterlifeSequence());
-            }
-
-            // fade to black, and then to a new pale greenish bluish color. (this is a new overlay. Both the fade and this are
-            // new gameobject to make. Worry about animations later.
-            // Update player perms.
-        }
-
-        else {
-            purificationManagerScript.UpdateCurrentLivesServerRpc();
-        }
+        if(IsServer) ApplyDamage(ghostAttack, false);
+        else if(IsOwner) RequestDamageServerRpc(ghostAttack, false);
     }
 
     public void LoseRemainingLives(bool ghostAttack) {
-        AssignPurificationReference();
+        if(IsServer) ApplyDamage(ghostAttack, true);
+        else if(IsOwner) RequestDamageServerRpc(ghostAttack, true);
+    }
 
+    [ServerRpc]
+    private void RequestDamageServerRpc(bool ghostAttack, bool allLives) {
+        ApplyDamage(ghostAttack, allLives);
+    }
+
+    private void ApplyDamage(bool ghostAttack, bool allLives) {
+        if(lives.Value <= 0 || afterlifePlayer.Value) return;
+        AssignPurificationReference();
+        bool enterAfterlife = purificationManagerScript.totalLives.Value >= 2;
+        lives.Value = allLives ? 0 : lives.Value - 1;
+        PlayDamageClientRpc(ghostAttack, lives.Value, enterAfterlife);
+        if(lives.Value > 0) purificationManagerScript.UpdateCurrentLivesServerRpc();
+    }
+
+    [ClientRpc]
+    private void PlayDamageClientRpc(bool ghostAttack, int remainingLives, bool enterAfterlife) {
         threeDimAudioSource.PlayOneShot(hitDamageClip);
+        threeDimAudioSource.PlayOneShot(stingerClips[remainingLives]);
+        if(!IsOwner) return;
+        AssignPurificationReference();
         if(playerController.GetComponent<PlayerMovement>().isHiding) {
             foreach(HidingSpot spot in GameObject.FindObjectsByType<HidingSpot>(FindObjectsSortMode.None)) {
-                if(spot.hidingHere.Value && spot.MatchesPlayer(NetworkManager.Singleton.LocalClientId)) {
-                    spot.Unhide();
-                }
+                if(spot.hidingHere.Value && spot.MatchesPlayer(OwnerClientId)) spot.Unhide();
             }
         }
-        int whatLivesWillBe = lives.Value - lives.Value;
-        LoseAllLivesServerRpc(); // may take time to register the rpc after this.
-        threeDimAudioSource.PlayOneShot(stingerClips[whatLivesWillBe]); // I inverted this, invert the sound list.
-        GetComponent<Animator>().SetBool("Dead", true); // Synced?
-        if(ghostAttack) playerArmsAnimator.SetTrigger("DyingFromGhost");
-        else playerArmsAnimator.SetTrigger("DyingFromAngel");
+        if(remainingLives != 0) return;
+
+        GetComponent<Animator>().SetBool("Dead", true);
+        playerArmsAnimator.ResetTrigger("DyingFromGhost");
+        playerArmsAnimator.ResetTrigger("DyingFromAngel");
+        playerArmsAnimator.SetTrigger(ghostAttack ? "DyingFromGhost" : "DyingFromAngel");
         SetPlayerPerms(false);
-
         Jumpscare(!ghostAttack);
-
-        // IF there are more lives/people left, then transition to a ghost. Otherwise...death UI?
-        if(purificationManagerScript.totalLives.Value >= 2) {
-            StartCoroutine(AfterlifeSequence());
-        }
+        if(enterAfterlife) StartCoroutine(AfterlifeSequence());
     }
 
     private void AssignPurificationReference() {
@@ -237,24 +274,35 @@ public class Death : NetworkBehaviour {
         }
     }
 
-    [ServerRpc (RequireOwnership = false)]
-    private void LoseLifeServerRpc() {
-        lives.Value--;
-    }
-
-    [ServerRpc(RequireOwnership = false)]
-    private void LoseAllLivesServerRpc() {
-        lives.Value -= lives.Value;
-    }
-
-    [ServerRpc(RequireOwnership = false)]
+    [ServerRpc]
     private void RequestAfterLifeBoolChangeServerRpc(bool state) {
+        if(state && lives.Value != 0) return;
+        if(!state && lives.Value == 0) return;
         afterlifePlayer.Value = state;
+    }
+
+    [ServerRpc]
+    private void SpawnDeadBodyServerRpc(Vector3 position, Quaternion rotation) {
+        if(lives.Value != 0 || !afterlifePlayer.Value || playerDeadBody != null) return;
+        playerDeadBody = Instantiate(playerDeadBodyPrefab, position, rotation);
+        playerDeadBody.GetComponent<PlayerDeadBody>().playerID.Value = OwnerClientId;
+        NetworkObject body = playerDeadBody.GetComponent<NetworkObject>();
+        body.Spawn(true);
+        deadBodyReference.Value = new NetworkObjectReference(body);
+    }
+
+    [ServerRpc]
+    private void DespawnDeadBodyServerRpc() {
+        if(lives.Value <= 0 || afterlifePlayer.Value) return;
+        if(deadBodyReference.Value.TryGet(out NetworkObject body, NetworkManager)) body.Despawn();
+        deadBodyReference.Value = new NetworkObjectReference((NetworkObject)null);
+        playerDeadBody = null;
     }
 
     // Called by player reviving another. Will trigger OnLifeChanged in this script.
     [ServerRpc(RequireOwnership = false)]
     public void GainLifeServerRpc() {
+        if(lives.Value != 0 || !afterlifePlayer.Value || playerDeadBody == null) return;
         AssignPurificationReference();
 
         lives.Value++;
@@ -282,11 +330,7 @@ public class Death : NetworkBehaviour {
         GetComponent<PlayerHandler>().cameraReference.GetComponent<CameraEffectsManager>().AfterlifeLayers();
         // Spawn the player's ghost body now. Other players will see no change, because it will be spawned while
         // Simultaneously setting the real player's body (who would be starting to stand) as invisible.
-        playerDeadBody =  GameObject.Instantiate(playerDeadBodyPrefab);
-        playerDeadBody.transform.position = transform.position;
-        playerDeadBody.transform.rotation = transform.rotation;
-        playerDeadBody.GetComponent<PlayerDeadBody>().playerID.Value = NetworkManager.Singleton.LocalClientId;
-        playerDeadBody.GetComponent<NetworkObject>().Spawn();
+        SpawnDeadBodyServerRpc(transform.position, transform.rotation);
 
         GetComponent<Animator>().SetBool("Dead", false);
         storedClipA = musicSourceA.clip;
@@ -302,13 +346,16 @@ public class Death : NetworkBehaviour {
         //saveSystem.SetMissionData(-1, GetComponent<CurseGameManager>().timeSpent, GetComponent<CurseGameManager>().livesLeft,
         //     GetComponent<CurseGameManager>().timeSpotted, GetComponent<CurseGameManager>().longestChase, GetComponent<CurseGameManager>().purifyState);
 
-        if(!angel) StartCoroutine(JumpscareGhostSequence());
-        else StartCoroutine(JumpscareAngelSequence());
+        if(!IsOwner) return;
+        if(jumpscareRoutine != null) StopCoroutine(jumpscareRoutine);
+        UndoJumpscareEffects();
+        jumpscareRoutine = StartCoroutine(angel ? JumpscareAngelSequence() : JumpscareGhostSequence());
     }
 
     // This is a jumpscare that does not kill the player.
     // It occurs when the player is flashing the ghost too much with fulgor.
     public void JumpscareFulgor() {
+        if(!IsOwner || lives.Value <= 0 || afterlifePlayer.Value) return;
         StartCoroutine(JumpscareFulgorSequence());
     }
 
@@ -396,7 +443,10 @@ public class Death : NetworkBehaviour {
         ghostShadow.transform.GetChild(0).GetChild(0).GetComponent<ParticleSystem>().Stop();
         ghostShadow.transform.GetChild(0).GetChild(1).GetComponent<SkinnedMeshRenderer>().enabled = false;
         jumpscareObject.SetActive(false);
-        jumpscareGhost[jumpscareGhostBodyIndex].SetActive(false);
+        jumpscareAngel.SetActive(false);
+        fulgorJumpscare.SetActive(false);
+        foreach(GameObject ghost in jumpscareGhost) ghost.SetActive(false);
+        jumpscareLight.intensity = normalJumpscareLightIntensity;
         ghostShadow.SetActive(false);
         ghostShadow.GetComponent<Animator>().enabled = false;
         GetComponent<PlayerHandler>().cameraReference.GetComponent<CameraEffectsManager>().NormalLayers();

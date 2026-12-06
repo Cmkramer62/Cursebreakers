@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using UnityEngine;
 using Unity.Netcode;
 
-public class PlayerDeadBody : MonoBehaviour {
+public class PlayerDeadBody : NetworkBehaviour {
 
     public NetworkVariable<ulong> playerID = new NetworkVariable<ulong>();
 

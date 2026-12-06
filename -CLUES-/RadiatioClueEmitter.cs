@@ -35,11 +35,13 @@ public class RadiatioClueEmitter : MonoBehaviour {
     [SerializeField] private float maxDistance = 50f;
 
     private void OnEnable() {
-        StartCoroutine(EmitEMFFakeClues());
+        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+            StartCoroutine(EmitEMFFakeClues());
     }
 
     public void StartRealEMF() {
-        StartCoroutine(EmitRealEMF());
+        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+            StartCoroutine(EmitRealEMF());
     }
 
     // Emitting the real EMF Clue. Only one on the whole map.

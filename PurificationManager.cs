@@ -17,6 +17,36 @@ public class PurificationManager : NetworkBehaviour {
     public NetworkVariable<int> totalLives = new NetworkVariable<int>(0);
     //  public int totalLives = 0;
 
+    [Header("Successful purification rewards per surviving player")]
+    [SerializeField, Min(0)] private int baseGrace = 10;
+    [SerializeField, Min(0)] private int gracePerLife = 2;
+    [SerializeField, Min(1)] private int secondsPerBonusGrace = 60;
+    [SerializeField, Min(0)] private int winXp = 100;
+    private string completedRound;
+
+    public void AwardPurification() {
+        if(!IsServer || completedRound != null) return;
+        completedRound = System.Guid.NewGuid().ToString("N");
+        var timer = FindFirstObjectByType<GameTimer>();
+        int remainingSeconds = timer == null ? 0 : Mathf.Max(0, timer.timeLeft.Value);
+        int timeBonus = remainingSeconds / Mathf.Max(1, secondsPerBonusGrace);
+
+        foreach(var client in NetworkManager.ConnectedClientsList) {
+            if(client.PlayerObject == null || !client.PlayerObject.TryGetComponent<Death>(out var death) ||
+               death.lives.Value <= 0) continue;
+            var recipient = new ClientRpcParams {
+                Send = new ClientRpcSendParams { TargetClientIds = new[] { client.ClientId } }
+            };
+            int grace = baseGrace + gracePerLife * death.lives.Value + timeBonus;
+            ReceiveRewardClientRpc(completedRound, grace, winXp, recipient);
+        }
+    }
+
+    [ClientRpc]
+    private void ReceiveRewardClientRpc(string roundId, int grace, int xp, ClientRpcParams recipient = default) {
+        MultiplayerManager.Instance.Profile.QueueReward(roundId, grace, 0, xp);
+    }
+
     public override void OnNetworkSpawn() {
         if(Instance == null)
             Instance = this;

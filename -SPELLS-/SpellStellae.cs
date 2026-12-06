@@ -3,6 +3,7 @@ using System.Collections;
 using UnityEngine;
 using Unity.Netcode;
 using UnityEngine.Animations;
+using UnityEngine.SceneManagement;
 
 public class SpellStellae : NetworkBehaviour {
     public NetworkVariable<bool> stellaeBeamShooting =
@@ -31,6 +32,8 @@ public class SpellStellae : NetworkBehaviour {
     [SerializeField] private PlayerHandler playerHandlerScript;
 
     private ToolController toolController;
+    private UIManager registeredUIManager;
+    private Coroutine uiManagerRoutine;
     public GameObject spawnedLightInstance;
     public Transform magicFollowPoint, luxTransformPoint;
     public GameObject luxSpell, stellaeParticlesParent;
@@ -67,7 +70,8 @@ public class SpellStellae : NetworkBehaviour {
 
         // Only the owning player needs to register with their UI manager.
         if(IsOwner) {
-            StartCoroutine(FindUIManager());
+            SceneManager.sceneLoaded += OnSceneLoaded;
+            BeginFindUIManager(SceneManager.GetActiveScene());
         }
 
         StartCoroutine(SetStellaeVFXPosition());
@@ -99,15 +103,46 @@ public class SpellStellae : NetworkBehaviour {
 
     public override void OnNetworkDespawn() {
         stellaeBeamShooting.OnValueChanged -= OnFlashlightChanged;
+        stellaeCharging.OnValueChanged -= StellaeChargingEffects;
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+        if(uiManagerRoutine != null) {
+            StopCoroutine(uiManagerRoutine);
+            uiManagerRoutine = null;
+        }
+        UnregisterUIManager();
     }
 
-    // Wait for the scene's UI manager to become available.
-    private IEnumerator FindUIManager() {
-        while(UIManager.Instance == null) {
+    private void OnSceneLoaded(Scene scene, LoadSceneMode mode) {
+        if(!IsOwner) return;
+        BeginFindUIManager(scene);
+    }
+
+    private void BeginFindUIManager(Scene scene) {
+        if(uiManagerRoutine != null) StopCoroutine(uiManagerRoutine);
+        UnregisterUIManager();
+        uiManagerRoutine = StartCoroutine(FindUIManager(scene));
+    }
+
+    // Wait for and register with the UI manager belonging to the loaded scene.
+    private IEnumerator FindUIManager(Scene scene) {
+        while(IsSpawned && scene.IsValid() && scene.isLoaded) {
+            UIManager manager = UIManager.Instance;
+            if(manager != null && manager.gameObject.scene == scene) {
+                registeredUIManager = manager;
+                manager.RegisterGeistlight(this);
+                uiManagerRoutine = null;
+                yield break;
+            }
             yield return null;
         }
+        uiManagerRoutine = null;
+    }
 
-        UIManager.Instance.RegisterGeistlight(this);
+    private void UnregisterUIManager() {
+        if(registeredUIManager != null && registeredUIManager.geistlightScript == this) {
+            registeredUIManager.geistlightScript = null;
+        }
+        registeredUIManager = null;
     }
 
     private void OnEnable() {

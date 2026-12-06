@@ -60,6 +60,7 @@ public class PlayerMovement : NetworkBehaviour {
     [SerializeField] private float sideWallHopUpwardMultiplier = 1f;
     [SerializeField] private float forwardWallHopUpwardMultiplier = 1f;
     [SerializeField] private float maximumWallNormalY = 0.25f;
+    [SerializeField] private float wallHopStaminaConsumption = 5f;
     [HideInInspector] public bool isWallSticking;
     private bool wallSlideUsedForCurrentContact;
     private Vector3 currentWallNormal;
@@ -225,6 +226,9 @@ public class PlayerMovement : NetworkBehaviour {
             standUpRequested = true;
             return;
         }
+
+        if(!shouldCrouch)
+            armsAnimator.ResetTrigger("Slide");
 
         ApplyCrouchState(shouldCrouch, affectSpeed);
     }
@@ -594,6 +598,9 @@ public class PlayerMovement : NetworkBehaviour {
             armsAnimator.ResetTrigger("Jump");
             armsAnimator.SetTrigger("WallHopFront");
         }
+
+        transform.parent.GetComponent<PlayerHandler>().stamina.Value -= wallHopStaminaConsumption;
+
     }
 
     private void PlayJumpEffects(bool wallJump) {
@@ -615,7 +622,7 @@ public class PlayerMovement : NetworkBehaviour {
 
         playerAnimator.SetTrigger("Jump");
         playerAnimator.SetBool("InAirFromJump", true);
-        if(spellHeldIndex == 0 || spellHeldIndex == 3 || spellHeldIndex == 4 || spellHeldIndex == 7) armsAnimator.SetTrigger("Jump");
+        if(spellHeldIndex == 0 || spellHeldIndex == 1 || spellHeldIndex == 3 || spellHeldIndex == 4 || spellHeldIndex == 7) armsAnimator.SetTrigger("Jump");
         armsAnimator.SetBool("Grounded", false);
         if(airRoutine != null) StopCoroutine(airRoutine);
         airRoutine = StartCoroutine(InAirFromJumpTimer());
@@ -754,6 +761,8 @@ public class PlayerMovement : NetworkBehaviour {
 
                     transform.parent.GetComponent<PlayerHandler>().stamina.Value -= staminaConsumtionOnSlide;
                     if(transform.parent.GetComponent<PlayerHandler>().stamina.Value < 0) transform.parent.GetComponent<PlayerHandler>().stamina.Value = 0;
+
+                    StartCoroutine(SlideCooldown());
                 }
                 // Sliding
                 if(sliding) {
@@ -928,6 +937,7 @@ public class PlayerMovement : NetworkBehaviour {
             verticalVelocity.y += gravityStrength * afterlifeFallAugment * Time.deltaTime;
         }
 
+        if(!allowedToMove) horizontalVelocity = new Vector3(0,0,0);
         // Final Movement
         controller.Move((horizontalVelocity + verticalVelocity) * Time.deltaTime);
 

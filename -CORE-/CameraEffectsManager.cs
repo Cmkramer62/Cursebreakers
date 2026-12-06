@@ -12,6 +12,12 @@ public class CameraEffectsManager : MonoBehaviour {
     [SerializeField] private float bloomIntensity, bloomScatter, bloomDirtIntensity, bloomThreshold;
 
 
+    [Header("Fog")]
+    [SerializeField] private Color livingFogColor = Color.gray;
+    [SerializeField, Min(0f)] private float livingFogDensity = 0.01f;
+    [SerializeField] private Color afterlifeFogColor = Color.gray;
+    [SerializeField, Min(0f)] private float afterlifeFogDensity = 0.01f;
+
     private ColorAdjustments colorAdjustments;
     private Bloom bloom;
     private Coroutine saturationSettingRoutine;
@@ -54,7 +60,8 @@ public class CameraEffectsManager : MonoBehaviour {
         yield return new WaitForSeconds(timeTillMax);
         SetBloom(bloomIntensity, bloomScatter, bloomThreshold, bloomDirtIntensity);
         GetComponent<ScrollingBloomDirt>().AfterlifeBloomTexture();
-        RenderSettings.fog = true;
+        RenderSettings.fogColor = afterlifeFogColor;
+        RenderSettings.fogDensity = afterlifeFogDensity;
     }
 
     // Called by Death when player is alive again. Reverts saturation to normal, reverts bloom.
@@ -62,7 +69,8 @@ public class CameraEffectsManager : MonoBehaviour {
         SetSaturationOverTime(41.6f, 1);
         SetBloom(2.22f, 0.7f, 0.65f, 2.22f); // These are the normal defaults.
         GetComponent<ScrollingBloomDirt>().NormalBloomTexture();
-        RenderSettings.fog = false;
+        RenderSettings.fogColor = livingFogColor;
+        RenderSettings.fogDensity = livingFogDensity;
     }
 
     // Called by Death for angel jumpscare only. Removes camera layers except "Special", which is only used by jumpscare.

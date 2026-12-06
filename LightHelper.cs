@@ -5,12 +5,12 @@ using UnityEngine;
 public static class LightHelper
 {
     // intensity only relevant if state true.
-    public static IEnumerator LerpLight(bool state, Light light, float duration, float intensityIfStateTrue) {
+    public static IEnumerator LerpLight(bool state, Light light, float duration, float endingIntensityIfTrue) {
         float start, end;
 
         if(state) {
             start = light.intensity;
-            end = intensityIfStateTrue;
+            end = endingIntensityIfTrue;
         }
         else {
             start = light.intensity;

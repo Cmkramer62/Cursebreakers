@@ -68,11 +68,15 @@ public class InteractRaycast : NetworkBehaviour {
                     case "CursedObject":
                         if(!afterlife && GetComponent<MouseLook>().playerBody != null && GetComponent<MouseLook>().playerBody.GetComponent<ToolController>().heldIndex.Value == 0) {
                             // something something purification manager, something something client side hears that..
+
+
                             if(curseScript.goalCurse.Value == true) {
                                 EndPortal.Instance. EndGame();
+                                hit.transform.gameObject.GetComponentInChildren<CursedObject>().PlayPurifyVFXServerRpc();
                             }
                             else {
                                 deathScript.LoseRemainingLives(false);
+                                // play variant of curse broken? and only have the lose life after that particle system goes berserk.
                             }
 
                         }
@@ -140,9 +144,10 @@ public class InteractRaycast : NetworkBehaviour {
                         deathScript.GetComponent<PlayerHandler>().channelParticles.Stop();
 
                         foreach(NetworkObject obj in NetworkManager.Singleton.SpawnManager.SpawnedObjectsList) {
-                            if(obj.OwnerClientId == clientsIDcode) {
+                            if(obj.IsPlayerObject && obj.OwnerClientId == clientsIDcode) {
                                 // This is that client's NetworkObject
                                 obj.GetComponent<Death>().GainLifeServerRpc();
+                                break;
                             }
                         }
 

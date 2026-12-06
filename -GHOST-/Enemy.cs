@@ -448,7 +448,8 @@ public class Enemy : NetworkBehaviour {
                     normalAggro.Value && 
                         currentTargetPlayer.GetComponent<Death>().lives.Value > 0;
 
-            bool playerInAttackRange = Physics.CheckSphere(cachedTransform.position, attackRange, playerLayer) && normalAggro.Value;
+            Death meleeTarget = normalAggro.Value ? FindMeleeTarget() : null;
+            bool playerInAttackRange = meleeTarget != null;
 
             // If ghost can't see any player and there's no one in melee range:
             if(!ableToSeePlayer && !playerInAttackRange) {
@@ -503,8 +504,7 @@ public class Enemy : NetworkBehaviour {
 
             // If I'm not invis and I see you and you're within melee range //OR if I'm not invis and I can't see you but you ARE in melee range AND hiding
             else if(normalAggro.Value && ((!invisible.Value && playerInAttackRange && chaseMeter != 100f))) {
-                AttackPlayer(currentTargetPlayer);
-                StartCoroutine(DeAggroTimer());
+                if(AttackPlayer(meleeTarget)) StartCoroutine(DeAggroTimer());
             }
 
             if(waitingForScream) {
@@ -902,46 +902,81 @@ public class Enemy : NetworkBehaviour {
         }
     }
 
-    /// <summary>Perform a melee attack and apply damage if the ray hits the target.</summary>
-    private void AttackPlayer(GameObject playerAttacked) {
+    /// <summary>Find a living player whose collider is in reach and not behind an obstacle.</summary>
+    private Death FindMeleeTarget() {
+        Death nearest = null;
+        float nearestDistance = float.PositiveInfinity;
+        foreach(Collider candidate in Physics.OverlapSphere(cachedTransform.position,
+                attackRange, playerLayer, QueryTriggerInteraction.Ignore)) {
+            Death death = candidate.GetComponentInParent<Death>();
+            if(death == null || !death.IsSpawned || death.lives.Value <= 0 ||
+                    death.afterlifePlayer.Value)
+                continue;
+
+            float distance = (candidate.ClosestPoint(cachedTransform.position) -
+                cachedTransform.position).sqrMagnitude;
+            if(distance >= nearestDistance || !HasClearMeleePath(candidate, death))
+                continue;
+
+            nearest = death;
+            nearestDistance = distance;
+        }
+        return nearest;
+    }
+
+    /// <summary>Check obstacles at body height without requiring a ray to hit the player.</summary>
+    private bool HasClearMeleePath(Collider targetCollider, Death targetDeath) {
+        Vector3 targetPoint = targetCollider.bounds.center;
+        Vector3 origin = cachedTransform.position;
+        origin.y = targetPoint.y;
+        Vector3 direction = targetPoint - origin;
+        float distance = direction.magnitude;
+        if(distance <= 0.001f) return true;
+
+        foreach(RaycastHit hit in Physics.RaycastAll(origin, direction / distance,
+                distance, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) {
+            // The ghost's own shapes and the target's child colliders are not obstacles.
+            if(hit.collider.transform.IsChildOf(cachedTransform) ||
+                    hit.collider.GetComponentInParent<Death>() == targetDeath)
+                continue;
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Commit server damage before playing the successful attack reaction.</summary>
+    private bool AttackPlayer(Death targetDeath) {
+        if(!IsServer || attackOnCooldown || targetDeath == null ||
+                !targetDeath.IsSpawned || targetDeath.lives.Value <= 0 ||
+                targetDeath.afterlifePlayer.Value)
+            return false;
+
+        int previousLives = targetDeath.lives.Value;
+        targetDeath.LoseLife(true);
+        if(targetDeath.lives.Value >= previousLives) return false;
+
+        attackOnCooldown = true;
+        Invoke(nameof(ResetAttack), timeBetweenAttacks);
+        aggressionCharges.Value = Mathf.Max(0, aggressionCharges.Value - 1);
         agent.SetDestination(cachedTransform.position);
-        GameObject targetPlayerAttacked = playerAttacked;
-        if(!playerAttacked.GetComponent<Death>()) {
-            targetPlayerAttacked = playerAttacked.transform.parent.gameObject;
-        }
+        Vector3 facing = targetDeath.transform.position - cachedTransform.position;
+        facing.y = 0f;
+        if(facing.sqrMagnitude > 0.0001f)
+            cachedTransform.rotation = Quaternion.LookRotation(facing);
 
-        if(!attackOnCooldown) {
-            cachedTransform.LookAt(targetPlayerAttacked.transform.position);
-            attackOnCooldown = true;
-            animator.SetBool("Attack", true);
+        animator.SetBool("Attack", true);
+        animator.Play("Attack" + Random.Range(1, 4).ToString());
+        monsterSource.pitch = 1;
+        monsterSource.PlayOneShot(attackClip, 0.5f);
 
-            Invoke(nameof(ResetAttack), timeBetweenAttacks);
-
-            RaycastHit hit;
-            if(Physics.Raycast(cachedTransform.position, cachedTransform.forward, out hit, attackRange + 4)) {
-                animator.Play("Attack" + Random.Range(1, 4).ToString());
-                monsterSource.pitch = 1;
-                monsterSource.PlayOneShot(attackClip, 0.5f);
-                Death targetDeath = targetPlayerAttacked.GetComponent<Death>();
-                if(hit.collider.GetComponentInParent<Death>() == targetDeath) {
-                    // A nonfatal ghost hit triggers the shared ragdoll reaction before life loss.
-                    if(targetDeath.lives.Value > 1) {
-                        RagdollController ragdoll = targetPlayerAttacked.GetComponent<RagdollController>();
-                        if(ragdoll != null) {
-                            Vector3 worldImpulse = cachedTransform.TransformDirection(ghostRagdollImpulse);
-                            ragdoll.TriggerRagdollForAllClients(worldImpulse);
-                        }
-                    }
-                    targetDeath.LoseLife(true);
-                }
+        if(targetDeath.lives.Value > 0) {
+            RagdollController ragdoll = targetDeath.GetComponent<RagdollController>();
+            if(ragdoll != null) {
+                Vector3 worldImpulse = cachedTransform.TransformDirection(ghostRagdollImpulse);
+                ragdoll.TriggerRagdollForAllClients(worldImpulse);
             }
-            aggressionCharges.Value--;
-            if(aggressionCharges.Value < 0) aggressionCharges.Value = 0;
         }
-        else {
-            animator.SetBool("Attack", false);
-        }
-
+        return true;
     }
 
     /// <summary>Restore attack animations when the attack cooldown expires.</summary>

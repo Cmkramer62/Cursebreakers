@@ -8,6 +8,7 @@ using Unity.Netcode;
 public class CursedObject : NetworkBehaviour {
 
     // How do I make the below a synchronized thing? Data type is not normal.
+    ///                          0              1             2            3             4             5
     public enum CurseType { StellaeTrait, RadiatioTrait, FulgorTrait, AlgorTrait, ProfanusTrait, EvocareTrait}
     public NetworkList<int> cursesList = new NetworkList<int>();
     public NetworkVariable<bool> goalCurse = new NetworkVariable<bool>(false);
@@ -23,13 +24,15 @@ public class CursedObject : NetworkBehaviour {
     private bool lowering = false;
 
     public AudioSource source, geistAudioA;
-    public AudioClip geistlightClip, cameraWhooshClip;
+    public AudioClip geistlightClip, cameraWhooshClip, cursebrokenClip;
     public AudioClip[] cursedAudioClips;
 
-    public ParticleSystem purificationParticles;
+    public ParticleSystem purificationParticles, curseShatterParticles;
+    public Light purificationLight;
     public GameObject purificationCanvas;
     public Slider purificationSlider;
-    public AudioSource pSourceA, pSourceB;
+    public AudioSource pSourceA;//, pSourceB;
+    public MeshRenderer[] cursedObjectRenderers;
 
     public int goalCurseThirdAspectIndex = -1;
     public bool tutorialCurse = false, pinged = false;
@@ -40,8 +43,8 @@ public class CursedObject : NetworkBehaviour {
         pSourceA.Play();
         pSourceA.Stop();
 
-        pSourceB.Play();
-        pSourceB.Stop();
+        //pSourceB.Play();
+        //pSourceB.Stop();
 
         purificationParticles.Play();
         purificationParticles.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
@@ -243,5 +246,32 @@ public class CursedObject : NetworkBehaviour {
         if(tutorialCurse) GameObject.Find("TutorialManager").GetComponent<Tutorial>().toolDone = true;
     }
 
+    [ServerRpc(RequireOwnership = false)]
+    public void PlayPurifyVFXServerRpc(ServerRpcParams rpcParams = default) {
+        if(!goalCurse.Value || !NetworkManager.ConnectedClients.TryGetValue(rpcParams.Receive.SenderClientId, out var client) ||
+           client.PlayerObject == null || !client.PlayerObject.TryGetComponent<Death>(out var death) ||
+           death.lives.Value <= 0) return;
+        if(!tutorialCurse) PurificationManager.Instance?.AwardPurification();
+        PlayPurifyVFXClientRpc();
+    }
+
+    [ClientRpc]
+    private void PlayPurifyVFXClientRpc() {
+        purificationParticles.Play();
+        pSourceA.PlayOneShot(cursebrokenClip);
+        purificationLight.gameObject.SetActive(true);
+        LightHelper.LerpLight(true, purificationLight, 4, 60);
+        StartCoroutine(CurseDestroyedVFXRoutine());
+    }
+
+    private IEnumerator CurseDestroyedVFXRoutine() {
+        yield return new WaitForSeconds(4);
+        purificationLight.gameObject.SetActive(false);
+        curseShatterParticles.Play();
+
+        foreach(MeshRenderer obj in cursedObjectRenderers) {
+            obj.enabled = false;
+        }
+    }
 }
 

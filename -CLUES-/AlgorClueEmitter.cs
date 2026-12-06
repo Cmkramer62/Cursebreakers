@@ -38,7 +38,8 @@ public class AlgorClueEmitter : MonoBehaviour {
     public bool releaseRealCrystals = false;
 
     private void OnEnable() {
-        StartCoroutine(EmitCrystals());
+        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+            StartCoroutine(EmitCrystals());
     }
 
     private IEnumerator EmitCrystals() {

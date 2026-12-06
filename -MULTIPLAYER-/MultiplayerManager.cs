@@ -8,11 +8,32 @@ using UnityEngine;
 using UnityEngine.SceneManagement;
 
 public class MultiplayerManager : MonoBehaviour {
+    public PlayerProfileManager Profile { get; } = new PlayerProfileManager();
+    private const string XpProperty = "totalXp";
+
+    private PlayerProperty PartyXp() => new PlayerProperty(
+        Profile.TotalXp.ToString(System.Globalization.CultureInfo.InvariantCulture), VisibilityPropertyOptions.Member);
+
+    private async void PublishProfileXp() {
+        var session = currentSession;
+        if(session == null || !Profile.IsLoaded) return;
+        try {
+            var xp = PartyXp();
+            if(session.CurrentPlayer.Properties.TryGetValue(XpProperty, out var old) && old.Value == xp.Value) return;
+            session.CurrentPlayer.SetProperty(XpProperty, xp);
+            await session.SaveCurrentPlayerDataAsync();
+            OnPartyChanged?.Invoke();
+        } catch(Exception error) {
+            Debug.LogWarning($"Could not publish party XP: {error.Message}");
+        }
+    }
+
     private const string ReadyProperty = "ready";
     private const string SelectedMapProperty = "selectedMap";
     private const string MatchStateProperty = "matchState";
     private const string PreparedProperty = "preparedForMatch";
     private bool preparingForMatch;
+    private bool suppressMatchPreparationUntilHubState;
     public bool IsMatchTransitioning { get; private set; }
     public static MultiplayerManager Instance { get; private set; }
 
@@ -26,8 +47,10 @@ public class MultiplayerManager : MonoBehaviour {
     private ISession currentSession;
     private Task servicesInitializationTask;
     private NetworkManager subscribedNetworkManager;
+    private bool returningToHub;
 
     public string multiplayerJoinCode;
+    public string authenticatedPlayerName { get; private set; }
     public ISession CurrentSession => currentSession;
     public bool HasParty => currentSession != null;
     public bool IsPartyHost => currentSession != null && currentSession.IsHost;
@@ -53,6 +76,8 @@ public class MultiplayerManager : MonoBehaviour {
 
     public event Action<string> OnStringChanged;
     public event Action OnPartyChanged;
+
+    [SerializeField] SceneLoader sceneLoaderScript;
 
     private void SubscribeToPartyChanges() {
         if(currentSession == null) return;
@@ -80,10 +105,20 @@ public class MultiplayerManager : MonoBehaviour {
 
     private void HandleMatchStateChanged() {
         OnPartyChanged?.Invoke();
-        if(currentSession != null && !currentSession.IsHost &&
-            currentSession.Properties.TryGetValue(MatchStateProperty, out var state) && state.Value == "Preparing") {
-            PrepareForPartyMatch();
+        if(currentSession == null || currentSession.IsHost ||
+           !currentSession.Properties.TryGetValue(MatchStateProperty, out var state)) return;
+
+        if(suppressMatchPreparationUntilHubState) {
+            if(state.Value == "Hub") {
+                suppressMatchPreparationUntilHubState = false;
+                preparingForMatch = false;
+                IsMatchTransitioning = false;
+                Debug.Log("Party state returned to Hub; client can prepare for a future match.");
+            }
+            return;
         }
+
+        if(state.Value == "Preparing") PrepareForPartyMatch();
     }
 
     private bool IsPlayerReady(IReadOnlyPlayer player) =>
@@ -97,6 +132,7 @@ public class MultiplayerManager : MonoBehaviour {
 
         Instance = this;
         DontDestroyOnLoad(gameObject);
+        Profile.Changed += PublishProfileXp;
         servicesInitializationTask = InitializeServices();
     }
 
@@ -109,6 +145,11 @@ public class MultiplayerManager : MonoBehaviour {
             if(!Unity.Services.Authentication.AuthenticationService.Instance.IsSignedIn) {
                 await Unity.Services.Authentication.AuthenticationService.Instance.SignInAnonymouslyAsync();
             }
+
+            authenticatedPlayerName = await Unity.Services.Authentication.AuthenticationService.Instance.GetPlayerNameAsync(false);
+
+            try { await Profile.LoadAsync(); Profile.RetryPendingRewards(); }
+            catch(Exception error) { Debug.LogWarning($"Profile load failed. Party entry will retry: {error.Message}"); }
 
             latestUpdateMessage = "Signed in to Unity Services.";
             Debug.Log(latestUpdateMessage);
@@ -132,7 +173,7 @@ public class MultiplayerManager : MonoBehaviour {
     /// Starts a one-player Netcode host for this player's personal hub.
     /// This uses the local transport and does not create a Relay allocation.
     /// </summary>
-    public bool StartLocalHubNetwork() {
+    public async Task<bool> StartLocalHubNetworkAsync() {
         NetworkManager networkManager = NetworkManager.Singleton;
         if(networkManager == null) {
             latestUpdateMessage = "Cannot start the personal hub: NetworkManager is missing.";
@@ -142,9 +183,21 @@ public class MultiplayerManager : MonoBehaviour {
 
         SubscribeToNetworkCallbacks(networkManager);
 
-        if(networkManager.IsListening) {
+        if(networkManager.IsHost) {
             latestUpdateMessage = "Personal hub network is already running.";
             return true;
+        }
+
+        if(networkManager.IsListening) {
+            Debug.LogWarning("NetworkManager is still listening as a non-host client in Hub1. Shutting it down before starting the personal hub host.");
+            bool wasReturningToHub = returningToHub;
+            returningToHub = true;
+            try {
+                await ShutdownClientNetworkAndWait(networkManager);
+            }
+            finally {
+                returningToHub = wasReturningToHub;
+            }
         }
 
         if(!networkManager.StartHost()) {
@@ -154,7 +207,7 @@ public class MultiplayerManager : MonoBehaviour {
         }
 
         latestUpdateMessage = "Personal hub is running locally.";
-        Debug.Log(latestUpdateMessage);
+        Debug.Log($"{latestUpdateMessage} LocalClientId={networkManager.LocalClientId}, IsHost={networkManager.IsHost}.");
         return true;
     }
 
@@ -189,6 +242,11 @@ public class MultiplayerManager : MonoBehaviour {
         try {
             await EnsureServicesInitialized();
 
+            if(string.IsNullOrWhiteSpace(authenticatedPlayerName)) {
+                latestUpdateMessage = "Choose a player name before creating a party.";
+                return;
+            }
+
             if(currentSession != null) {
                 latestUpdateMessage = "You are already in a party.";
                 return;
@@ -197,8 +255,10 @@ public class MultiplayerManager : MonoBehaviour {
             var options = new SessionOptions {
                 MaxPlayers = maxPlayers,
                 Type = "CursebreakersParty"
-            };
+            }.WithPlayerName(VisibilityPropertyOptions.Member);
 
+            await Profile.LoadAsync();
+            options.PlayerProperties[XpProperty] = PartyXp();
             currentSession = await MultiplayerService.Instance.CreateSessionAsync(options);
             SubscribeToPartyChanges();
             multiplayerJoinCode = currentSession.Code;
@@ -215,13 +275,21 @@ public class MultiplayerManager : MonoBehaviour {
         try {
             await EnsureServicesInitialized();
 
+            if(string.IsNullOrWhiteSpace(authenticatedPlayerName)) {
+                latestUpdateMessage = "Choose a player name before joining a party.";
+                return;
+            }
+
             if(currentSession != null) {
                 latestUpdateMessage = "Leave your current party before joining another.";
                 return;
             }
 
             joinCode = joinCode.Trim().ToUpperInvariant();
-            currentSession = await MultiplayerService.Instance.JoinSessionByCodeAsync(joinCode);
+            var joinOptions = new JoinSessionOptions().WithPlayerName(VisibilityPropertyOptions.Member);
+            await Profile.LoadAsync();
+            joinOptions.PlayerProperties[XpProperty] = PartyXp();
+            currentSession = await MultiplayerService.Instance.JoinSessionByCodeAsync(joinCode, joinOptions);
             SubscribeToPartyChanges();
             multiplayerJoinCode = currentSession.Code;
             latestUpdateMessage = $"Joined party {currentSession.Id}.";
@@ -231,6 +299,17 @@ public class MultiplayerManager : MonoBehaviour {
             latestUpdateMessage = $"Failed to join party: {e.Message}";
             Debug.LogError(e);
         }
+    }
+
+    public async Task<string> SetPlayerNameAsync(string requestedName) {
+        await EnsureServicesInitialized();
+        if(string.IsNullOrWhiteSpace(requestedName) || requestedName.Any(char.IsWhiteSpace))
+            throw new ArgumentException("Player names cannot contain spaces or be empty.");
+
+        authenticatedPlayerName = await Unity.Services.Authentication.AuthenticationService.Instance
+            .UpdatePlayerNameAsync(requestedName.Trim());
+        latestUpdateMessage = $"Player name set to {authenticatedPlayerName}.";
+        return authenticatedPlayerName;
     }
 
     /// <summary>Sets this player's ready state in the shared party session.</summary>
@@ -320,7 +399,7 @@ public class MultiplayerManager : MonoBehaviour {
                 latestUpdateMessage = "Match launch timed out while waiting for party members.";
                 preparingForMatch = false;
                 IsMatchTransitioning = false;
-                StartLocalHubNetwork();
+                await StartLocalHubNetworkAsync();
                 return;
             }
 
@@ -335,6 +414,8 @@ public class MultiplayerManager : MonoBehaviour {
             var result = networkManager.SceneManager.LoadScene(SelectedPartyMap, LoadSceneMode.Single);
             if(result != SceneEventProgressStatus.Started)
                 throw new InvalidOperationException($"Network scene load could not start: {result}.");
+            else
+                sceneLoaderScript.StartLoadingScreen();
 
             latestUpdateMessage = $"Loading {SelectedPartyMap} for the party.";
         }
@@ -342,6 +423,7 @@ public class MultiplayerManager : MonoBehaviour {
             latestUpdateMessage = $"Failed to launch party match: {e.Message}";
             Debug.LogError(e);
             preparingForMatch = false;
+            sceneLoaderScript.CancelLoadingScreen();
         }
     }
 
@@ -362,9 +444,15 @@ public class MultiplayerManager : MonoBehaviour {
 
         var lines = new System.Text.StringBuilder();
         lines.AppendLine($"Party code: {currentSession.Code}");
-        foreach(var player in currentSession.Players) {
+        for(int i = 0; i < currentSession.Players.Count; i++) {
+            var player = currentSession.Players[i];
             bool ready = IsPlayerReady(player);
-            lines.AppendLine($"Player {player.Id} — {(ready ? "Ready" : "Not Ready")}");
+            string playerName = player.GetPlayerName();
+            if(string.IsNullOrWhiteSpace(playerName)) playerName = $"Player {i + 1}";
+            bool isLocalPlayer = player.Id == currentSession.CurrentPlayer.Id;
+            string level = player.Properties.TryGetValue(XpProperty, out var value) &&
+                int.TryParse(value.Value, out int xp) && xp >= 0 ? $" · Lv. {PlayerProfileManager.LevelFor(xp)}" : "";
+            lines.AppendLine($"{playerName}{level}{(isLocalPlayer ? " (You)" : "")} — {(ready ? "Ready" : "Not Ready")}");
         }
         if(!string.IsNullOrWhiteSpace(SelectedPartyMap)) lines.AppendLine($"Map: {SelectedPartyMap}");
         return lines.ToString();
@@ -445,7 +533,7 @@ public class MultiplayerManager : MonoBehaviour {
 
     private void OnClientDisconnect(ulong clientId) {
         NetworkManager networkManager = NetworkManager.Singleton;
-        if(networkManager == null || networkManager.IsServer) return;
+        if(networkManager == null || networkManager.IsServer || returningToHub) return;
 
         if(clientId == networkManager.LocalClientId) {
             ReturnToHub();
@@ -453,13 +541,61 @@ public class MultiplayerManager : MonoBehaviour {
     }
 
     private async void ReturnToHub() {
+        if(returningToHub) return;
+        returningToHub = true;
+        suppressMatchPreparationUntilHubState = true;
+
         await Task.Yield();
-        Cursor.lockState = CursorLockMode.None;
-        await ResetMatchTransitionStateAsync();
-        SceneManager.LoadScene(hubSceneName);
+        try {
+            Cursor.lockState = CursorLockMode.None;
+            await ResetMatchTransitionStateAsync();
+
+            // The host shuts down its match network in LeaveGame. The client must
+            // also stop its disconnected Relay client so HubManager can start a
+            // fresh local host when Hub1 loads.
+            NetworkManager networkManager = NetworkManager.Singleton;
+            if(networkManager != null && networkManager.IsListening) {
+                await ShutdownClientNetworkAndWait(networkManager);
+            }
+
+            SceneManager.LoadScene(hubSceneName);
+        }
+        catch(Exception e) {
+            latestUpdateMessage = $"Failed to return to the personal hub: {e.Message}";
+            Debug.LogError(e);
+        }
+        finally {
+            returningToHub = false;
+        }
+    }
+
+    private async Task ShutdownClientNetworkAndWait(NetworkManager networkManager) {
+        if(!networkManager.IsListening) return;
+
+        var stopped = new TaskCompletionSource<bool>();
+        System.Action<bool> stoppedHandler = null;
+        stoppedHandler = _ => {
+            networkManager.OnClientStopped -= stoppedHandler;
+            stopped.TrySetResult(true);
+        };
+
+        networkManager.OnClientStopped += stoppedHandler;
+        networkManager.Shutdown();
+
+        Task timeout = Task.Delay(TimeSpan.FromSeconds(10));
+        Task completed = await Task.WhenAny(stopped.Task, timeout);
+        networkManager.OnClientStopped -= stoppedHandler;
+
+        if(completed != stopped.Task) {
+            throw new TimeoutException("Timed out waiting for the match NetworkManager to stop before returning to Hub1.");
+        }
+
+        await stopped.Task;
+        Debug.Log("NetworkManager fully stopped; safe to start the personal hub host.");
     }
 
     private void OnDestroy() {
+        Profile.Changed -= PublishProfileXp;
         if(subscribedNetworkManager != null) {
             subscribedNetworkManager.OnClientDisconnectCallback -= OnClientDisconnect;
         }
