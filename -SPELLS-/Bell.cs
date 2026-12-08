@@ -9,6 +9,7 @@ public class Bell : NetworkBehaviour {
     public AudioClip[] evocareClips, airWhooshClips;
 
     private bool bellOnCooldown = false;
+    private Coroutine cooldownRoutine;
 
     //public Animator bellAnimator;
     [SerializeField] private ParticleSystem soundParticles;
@@ -24,15 +25,15 @@ public class Bell : NetworkBehaviour {
     }
 
     private void OnDisable() {
+        if(cooldownRoutine != null) StopCoroutine(cooldownRoutine);
+        cooldownRoutine = null;
         bellOnCooldown = false;
-
-        if(IsOwner)
-            collidersInside.Clear();
+        collidersInside.Clear();
 
     }
 
     void Update() {
-        if(!IsOwner) return;
+        if(!IsSpawned || !IsOwner) return;
 
         if(KeyBindingManager.GetKeyDown(GameAction.UseAbility)) {
             RingBellServerRpc();
@@ -43,10 +44,11 @@ public class Bell : NetworkBehaviour {
     void RingBellServerRpc() {
         if(bellOnCooldown) return;
         bellOnCooldown = true;
-        StartCoroutine(BellCooldownTimer());
+        cooldownRoutine = StartCoroutine(BellCooldownTimer());
 
         // Local visual & audio effects
         RingBellClientRpc();
+        GetComponentInParent<ToolController>().BellAnimation();
 
         // Ghost effects
         if(ghostScript == null) {
@@ -58,8 +60,10 @@ public class Bell : NetworkBehaviour {
         if(ghostScript != null && ghostSearchWithSound && !ghostScript.invisible.Value)
             ghostScript.walkPoint = gameObject.transform.parent.parent.parent.transform.GetChild(1).transform.position;
 
+        collidersInside.RemoveWhere(col => col == null || !col.enabled || !col.gameObject.activeInHierarchy ||
+            col.GetComponentInParent<EvocareClue>() == null || !col.GetComponentInParent<EvocareClue>().IsSpawned);
         foreach(Collider clue in collidersInside) {
-            clue.GetComponent<EvocareClue>().TriggerWhisper();
+            clue.GetComponentInParent<EvocareClue>().TriggerWhisper();
         }
     }
 
@@ -74,21 +78,29 @@ public class Bell : NetworkBehaviour {
         // Cursed Object effects
         TriggerCurse(true); // state here is not used. This may be wrong, depending on how ghost is synced.
 
-        transform.parent.parent.parent.GetComponent<ToolController>().BellAnimation();
     }
 
     private void OnTriggerEnter(Collider other) {
-        if(!IsOwner)
+        TrackClue(other);
+    }
+
+    private void OnTriggerStay(Collider other) {
+        TrackClue(other);
+    }
+
+    private void TrackClue(Collider other) {
+        if(!IsSpawned || !IsServer || !isActiveAndEnabled)
             return;
 
         if(other.CompareTag("EvocareClue")) {
-            collidersInside.Add(other);
-            other.GetComponent<EvocareClue>().bellScript = this;
+            EvocareClue clue = other.GetComponentInParent<EvocareClue>();
+            if(clue != null && clue.IsSpawned)
+                collidersInside.Add(other);
         }
     }
 
     private void OnTriggerExit(Collider other) {
-        if(!IsOwner)
+        if(!IsSpawned || !IsServer)
             return;
 
         if(other.CompareTag("EvocareClue")) {
@@ -103,11 +115,19 @@ public class Bell : NetworkBehaviour {
     private IEnumerator BellCooldownTimer() {
         yield return new WaitForSeconds(bellCooldownTime);
         bellOnCooldown = false;
+        cooldownRoutine = null;
+    }
+
+    public override void OnNetworkDespawn() {
+        if(cooldownRoutine != null) StopCoroutine(cooldownRoutine);
+        cooldownRoutine = null;
+        bellOnCooldown = false;
+        collidersInside.Clear();
     }
 
     private void TriggerCurse(bool state) {
         foreach(CursedObject objectee in gameObject.transform.parent.parent.parent.GetComponentInChildren<ToolController>().cursedObjectsWithinRange) {
-            objectee.DisplayCurse(CursedObject.CurseType.EvocareTrait, state);
+            if(objectee != null) objectee.DisplayCurse(CursedObject.CurseType.EvocareTrait, state);
         }
     }
 }

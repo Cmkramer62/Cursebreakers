@@ -19,16 +19,20 @@ public class Thermometer : NetworkBehaviour {
     [SerializeField] private Color roomTempColor, freezingColor;//= 6F0F00, 20006F ;
     private Material tempMaterial;
     public HashSet<Collider> collidersInside = new HashSet<Collider>();
+    private readonly List<Collider> expiredClues = new List<Collider>();
 
     public override void OnNetworkSpawn() {
         toolController.defaultTemp.OnValueChanged += OnScannerChanged;
         tempMaterial = new Material(rend.sharedMaterial);
         rend.material = tempMaterial;
+        ThermometerEffects(toolController.defaultTemp.Value);
         gameObject.SetActive(false);
     }
 
     private void OnEnable() {
         allowedToScan = true;
+        if(tempMaterial != null)
+            ThermometerEffects(toolController.defaultTemp.Value);
     }
 
     void OnScannerChanged(int oldValue, int newValue) {
@@ -36,7 +40,7 @@ public class Thermometer : NetworkBehaviour {
     }
 
     public void ThermometerEffects(int level) {
-
+        if(tempMaterial == null) return;
 
         // Audio Section
         //source.pitch = .8f;
@@ -81,21 +85,26 @@ public class Thermometer : NetworkBehaviour {
     }
 
     private void OnTriggerEnter(Collider other) {
-        if(!IsOwner)
+        TrackClue(other);
+    }
+
+    private void OnTriggerStay(Collider other) {
+        TrackClue(other);
+    }
+
+    private void TrackClue(Collider other) {
+        if(!IsSpawned || !IsServer || !isActiveAndEnabled)
             return;
 
         if(other.CompareTag("AlgorClue")) {
-            collidersInside.Add(other);
-            //other.GetComponent<AlgorClue>().EmitParticle();
-            other.GetComponent<AlgorClue>().targetObject = this.gameObject;
-            other.GetComponent<AlgorClue>().PlayerWithAlgorEntered();
-            other.GetComponent<AlgorClue>().thermometerScript = this;
-            // add the algorclue to a list.
+            AlgorClue clue = other.GetComponent<AlgorClue>();
+            if(clue != null && clue.IsSpawned && collidersInside.Add(other))
+                clue.PlayerWithAlgorEntered();
         }
     }
 
     private void OnTriggerExit(Collider other) {
-        if(!IsOwner)
+        if(!IsSpawned || !IsServer)
             return; 
         
         if(other.CompareTag("AlgorClue")) {
@@ -104,20 +113,43 @@ public class Thermometer : NetworkBehaviour {
     }
 
     public void RemoveAlgorClue(Collider other) {
-        collidersInside.Remove(other);
-        //other.GetComponent<AlgorClue>().StopParticle();
-        other.GetComponent<AlgorClue>().PlayerWithAlgorLeft();
-        //remove the algorclue from the list.
+        if(!collidersInside.Remove(other) || other == null) return;
+        AlgorClue clue = other.GetComponent<AlgorClue>();
+        if(IsServer && clue != null && clue.IsSpawned)
+            clue.PlayerWithAlgorLeft();
+    }
+
+    public void PruneClues() {
+        expiredClues.Clear();
+        foreach(Collider col in collidersInside) {
+            if(col == null || !col.enabled || !col.gameObject.activeInHierarchy ||
+                col.GetComponent<AlgorClue>() == null || !col.GetComponent<AlgorClue>().IsSpawned)
+                expiredClues.Add(col);
+        }
+        foreach(Collider col in expiredClues)
+            RemoveAlgorClue(col);
     }
 
     private void OnDisable() {
-        if(!IsOwner)
-            return; 
-        
+        ClearClues();
+    }
+
+    private void ClearClues() {
         foreach(var thing in collidersInside) {
-            thing.GetComponent<AlgorClue>().PlayerWithAlgorLeft();
+            if(IsServer && thing != null) {
+                AlgorClue clue = thing.GetComponent<AlgorClue>();
+                if(clue != null && clue.IsSpawned)
+                    clue.PlayerWithAlgorLeft();
+            }
         }
         collidersInside.Clear();
+    }
+
+    public override void OnNetworkDespawn() {
+        ClearClues();
+        toolController.defaultTemp.OnValueChanged -= OnScannerChanged;
+        if(tempMaterial != null)
+            Destroy(tempMaterial);
     }
 
     public int AmountOfHiddenIceCrystalsNearby() {

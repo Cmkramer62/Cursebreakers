@@ -21,11 +21,15 @@ public class ActivatorSwitch : MonoBehaviour {
 
         state = !state;
         if(GetComponent<Animator>()) GetComponent<Animator>().SetBool("State", state);
-        source.PlayOneShot(clip);
+        if(source != null && clip != null) source.PlayOneShot(clip);
     }
 
     private IEnumerator ActivationTimer() {
         foreach(GameObject obj in objectsToAffect) {
+            if(obj == null) {
+                Debug.LogWarning("ActivatorSwitch has a missing target; skipping it.", this);
+                continue;
+            }
             if(obj.GetComponent<LightFlicker>()) {
                 // It's a light, inverse its state.
                 obj.GetComponent<LightFlicker>().InvertLightStateServerRpc();
@@ -36,6 +40,7 @@ public class ActivatorSwitch : MonoBehaviour {
             }
             yield return new WaitForSeconds(intervalTime);
         }
+        routine = null;
     }
 
 }

@@ -40,9 +40,10 @@ public class ProfanusClueEmitter : MonoBehaviour {
     [SerializeField] private List<GameObject> spawnedFootsteps = new List<GameObject>();
 
     private bool initialDelayDone = false;
+    private bool IsServer => NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
 
     public void ForceProfaneBloodEmission() {
-        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+        if(IsServer)
             StartCoroutine(EmitProfaneBlood());
     }
 
@@ -61,15 +62,22 @@ public class ProfanusClueEmitter : MonoBehaviour {
     }
 
     private void OnEnable() {
-        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+        if(IsServer)
             StartCoroutine(EmitBlood());
     }
 
+    private void OnDisable() {
+        StopAllCoroutines();
+    }
+
     private IEnumerator EmitBlood() {
+        if(!IsServer) yield break;
         if(!initialDelayDone) {
             yield return new WaitForSeconds(Random.Range(startDelayMin, startDelayMax));
             initialDelayDone = true;
         }
+        if(!IsServer) yield break;
+        spawnedFootsteps.RemoveAll(clue => clue == null);
         // Only spawn if the amount of crystals out is less than the allowed amount.
         if(spawnedFootsteps.Count <= maxFootstepCluesAtOnce) {
             RandomizeRayDirection();
@@ -103,11 +111,12 @@ public class ProfanusClueEmitter : MonoBehaviour {
     }
 
     // Called by death of individual crystal. Removes from this list.
-    public void RemoveLastCrystal() {
-        spawnedFootsteps.RemoveAt(0);
+    public void RemoveClue(GameObject clue) {
+        spawnedFootsteps.Remove(clue);
     }
 
     private void SpawnFootstep(RaycastHit hit, int duration, bool realOne) {
+        if(!IsServer) return;
         // Move the footstep high above the surface to projet normally.
         Vector3 spawnPosition = hit.point + hit.normal * surfaceOffset;
 

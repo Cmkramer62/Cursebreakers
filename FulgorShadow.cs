@@ -19,14 +19,17 @@ public class FulgorShadow : MonoBehaviour {
     private IEnumerator Start() {
         while(ghost == null) {
             ghost = GameObject.FindGameObjectWithTag("Ghost");
-            ghost.GetComponent<GhostRandomizer>().fulgorShadow = gameObject;
             yield return null;
         }
+        ghost.GetComponent<GhostRandomizer>().fulgorShadow = gameObject;
+        SetState(false);
         gameObject.SetActive(keepOn);
     }
 
 
     public void ShadowTrigger() {
+        if(ghost == null) ghost = GameObject.FindGameObjectWithTag("Ghost");
+        if(ghost == null) return;
         gameObject.transform.position = ghost.transform.position;
 
         // 2. Choose the pose
@@ -51,13 +54,15 @@ public class FulgorShadow : MonoBehaviour {
     }
 
     public void StartCooldown() {
-        StartCoroutine(Cooldown());
+        if(cooldownRoutine != null) StopCoroutine(cooldownRoutine);
+        cooldownRoutine = StartCoroutine(Cooldown());
     }
 
     private IEnumerator Cooldown() {
         onCooldown = true;
         yield return new WaitForSeconds(cooldownDuration);
         onCooldown = false;
+        cooldownRoutine = null;
     }
 }
 

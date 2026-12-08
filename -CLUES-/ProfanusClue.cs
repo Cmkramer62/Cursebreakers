@@ -33,35 +33,28 @@ public class ProfanusClue : NetworkBehaviour {
     // Simply starts a timer of duration x, and then destroys itself after that duration.
     private IEnumerator LifecycleTimer() {
         yield return new WaitForSeconds(duration);
-        emitterScript.RemoveLastCrystal();
+        if(IsSpawned) NetworkObject.Despawn();
+    }
 
-        //if(stellaeScript != null) {
-            // (The player may not have come into contact with this clue ever.)
-          //  stellaeScript.RemoveAtCollider(GetComponent<Collider>());
-        //}
-        NetworkObject.Despawn();
+    public override void OnNetworkDespawn() {
+        StopAllCoroutines();
+        if(IsServer && emitterScript != null)
+            emitterScript.RemoveClue(gameObject);
     }
 
     public void PlayerWithAlgorEntered() {
+        if(!IsSpawned || !IsServer) return;
         playersWithAlgorPresent.Value++;
     }
 
     public void PlayerWithAlgorLeft() {
-        playersWithAlgorPresent.Value--;
+        if(!IsSpawned || !IsServer) return;
+        playersWithAlgorPresent.Value = Mathf.Max(0, playersWithAlgorPresent.Value - 1);
     }
 
     public void ApplyHolyWater() {
-        if(profaneBlood.Value) {
-            Debug.Log("HOLY REACT.");
-            ApplyHolyEffectsServerRpc();
-        }
-        else {
-            Debug.Log("HOLY REACT but not profane.");
-        }
-    }
-   
-    [ServerRpc]
-    private void ApplyHolyEffectsServerRpc() {
+        // Projectiles run on the server. Only confirmed profane blood reacts.
+        if(!IsSpawned || !IsServer || !profaneBlood.Value) return;
         ApplyHolyEffectsClientRpc();
     }
 

@@ -19,8 +19,14 @@ public class RadiatioClue : NetworkBehaviour {
     // Simply starts a timer of duration x, and then destroys itself after that duration.
     private IEnumerator LifecycleTimer() {
         yield return new WaitForSeconds(duration);
-        emitterScript.RemoveLastCrystal();
-        NetworkObject.Despawn();
+        if(IsSpawned)
+            NetworkObject.Despawn();
+    }
+
+    public override void OnNetworkDespawn() {
+        StopAllCoroutines();
+        if(IsServer && emitterScript != null)
+            emitterScript.RemoveClue(gameObject);
     }
 
 }

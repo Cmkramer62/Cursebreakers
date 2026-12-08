@@ -36,16 +36,24 @@ public class StellaeClueEmitter : MonoBehaviour {
     [SerializeField] private List<GameObject> spawnedFootsteps = new List<GameObject>();
 
     private bool initialDelayDone = false;
+    private bool IsServer => NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
 
     private void OnEnable() {
-        StartCoroutine(EmitFootsteps());
+        if(IsServer) StartCoroutine(EmitFootsteps());
+    }
+
+    private void OnDisable() {
+        StopAllCoroutines();
     }
 
     private IEnumerator EmitFootsteps() {
+        if(!IsServer) yield break;
         if(!initialDelayDone) {
             yield return new WaitForSeconds(Random.Range(startDelayMin, startDelayMax));
             initialDelayDone = true;
         }
+        if(!IsServer) yield break;
+        spawnedFootsteps.RemoveAll(clue => clue == null);
         // Only spawn if the amount of crystals out is less than the allowed amount.
         if(spawnedFootsteps.Count <= maxFootstepCluesAtOnce) {
             RandomizeRayDirection();
@@ -78,11 +86,12 @@ public class StellaeClueEmitter : MonoBehaviour {
     }
 
     // Called by death of individual crystal. Removes from this list.
-    public void RemoveLastCrystal() {
-        spawnedFootsteps.RemoveAt(0);
+    public void RemoveClue(GameObject clue) {
+        spawnedFootsteps.Remove(clue);
     }
 
     private void SpawnFootstep(RaycastHit hit, int duration) {
+        if(!IsServer) return;
         // Move the footstep high above the surface to projet normally.
         Vector3 spawnPosition =  hit.point + hit.normal * surfaceOffset;
 
@@ -97,11 +106,6 @@ public class StellaeClueEmitter : MonoBehaviour {
         crystalReference.GetComponent<StellaeClue>().duration = duration;
         crystalReference.GetComponent<StellaeClue>().emitterScript = this;
         crystalReference.GetComponent<NetworkObject>().Spawn();
-
-        if(emitImmediately) {
-            crystalReference.GetComponent<AlgorClue>().targetObject = this.gameObject;
-            crystalReference.GetComponent<AlgorClue>().EmitParticle();
-        }
 
         spawnedFootsteps.Add(crystalReference);
         // Set the crystal code's AlgorClueEmitter to this. (only if server), on death it calls RemoveLastCrystal().

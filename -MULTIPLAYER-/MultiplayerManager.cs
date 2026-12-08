@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Linq;
+using System.Globalization;
 using System.Threading.Tasks;
 using Unity.Netcode;
 using Unity.Services.Multiplayer;
@@ -48,6 +49,7 @@ public class MultiplayerManager : MonoBehaviour {
     private Task servicesInitializationTask;
     private NetworkManager subscribedNetworkManager;
     private bool returningToHub;
+    private bool rebalancingPartyHost;
 
     public string multiplayerJoinCode;
     public string authenticatedPlayerName { get; private set; }
@@ -84,6 +86,7 @@ public class MultiplayerManager : MonoBehaviour {
         currentSession.PlayerPropertiesChanged += HandlePartyChanged;
         currentSession.PlayerJoined += HandlePlayerJoined;
         currentSession.PlayerHasLeft += HandlePlayerLeft;
+        currentSession.SessionHostChanged += HandleSessionHostChanged;
         currentSession.SessionPropertiesChanged += HandleMatchStateChanged;
         OnPartyChanged?.Invoke();
     }
@@ -93,12 +96,65 @@ public class MultiplayerManager : MonoBehaviour {
         currentSession.PlayerPropertiesChanged -= HandlePartyChanged;
         currentSession.PlayerJoined -= HandlePlayerJoined;
         currentSession.PlayerHasLeft -= HandlePlayerLeft;
+        currentSession.SessionHostChanged -= HandleSessionHostChanged;
         currentSession.SessionPropertiesChanged -= HandleMatchStateChanged;
     }
 
     private void HandlePartyChanged() => OnPartyChanged?.Invoke();
     private void HandlePlayerJoined(string playerId) => OnPartyChanged?.Invoke();
-    private void HandlePlayerLeft(string playerId) => OnPartyChanged?.Invoke();
+    private void HandlePlayerLeft(string playerId) {
+        OnPartyChanged?.Invoke();
+    }
+
+    private void HandleSessionHostChanged(string playerId) {
+        OnPartyChanged?.Invoke();
+        if((SceneManager.GetActiveScene().name != hubSceneName || IsMatchTransitioning ||
+            (IsPartyHost && currentSession.Properties.TryGetValue(MatchStateProperty, out var state) &&
+             state.Value != "Hub")) && !returningToHub) {
+            latestUpdateMessage = "Party host left the match. Returning to the hub.";
+            ReturnToHub();
+        } else if(IsPartyHost) {
+            RebalancePartyHost();
+        }
+    }
+
+    private static int PartyLevel(IReadOnlyPlayer player) =>
+        player.Properties.TryGetValue(XpProperty, out var value) &&
+        int.TryParse(value.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int xp) && xp >= 0
+            ? PlayerProfileManager.LevelFor(xp) : 0;
+
+    private string PreferredHostId(bool excludingLocalPlayer) {
+        if(currentSession == null) return null;
+        return currentSession.Players
+            .Where(player => !excludingLocalPlayer || player.Id != currentSession.CurrentPlayer.Id)
+            .OrderByDescending(PartyLevel)
+            .ThenBy(player => player.Id, StringComparer.Ordinal)
+            .Select(player => player.Id)
+            .FirstOrDefault();
+    }
+
+    // The Lobby service chooses a replacement after an unexpected disconnect.
+    // Its choice can then transfer the party to the highest-level survivor.
+    private async void RebalancePartyHost() {
+        if(rebalancingPartyHost || !IsPartyHost || returningToHub) return;
+        rebalancingPartyHost = true;
+        ISession session = currentSession;
+        try {
+            await session.RefreshAsync();
+            if(currentSession != session || !session.IsHost) return;
+            string preferredId = PreferredHostId(false);
+            if(string.IsNullOrEmpty(preferredId) || preferredId == session.CurrentPlayer.Id) return;
+            IHostSession host = session.AsHost();
+            host.Host = preferredId;
+            await host.SavePropertiesAsync();
+            latestUpdateMessage = "Party host transferred to the highest-level player.";
+            OnPartyChanged?.Invoke();
+        } catch(Exception error) {
+            Debug.LogWarning($"Could not rebalance party host: {error.Message}");
+        } finally {
+            rebalancingPartyHost = false;
+        }
+    }
 
     private bool IsPlayerPrepared(IReadOnlyPlayer player) =>
         player.Properties.TryGetValue(PreparedProperty, out var value) && value.Value == "true";
@@ -183,7 +239,13 @@ public class MultiplayerManager : MonoBehaviour {
 
         SubscribeToNetworkCallbacks(networkManager);
 
+        // IsHost remains true during part of shutdown. It is not evidence of a
+        // usable hub host until the previous network has completely stopped.
+        if(networkManager.ShutdownInProgress)
+            await ShutdownClientNetworkAndWait(networkManager);
+
         if(networkManager.IsHost) {
+            await WaitForLocalHubPlayerAsync(networkManager);
             latestUpdateMessage = "Personal hub network is already running.";
             return true;
         }
@@ -206,9 +268,21 @@ public class MultiplayerManager : MonoBehaviour {
             return false;
         }
 
+        await WaitForLocalHubPlayerAsync(networkManager);
         latestUpdateMessage = "Personal hub is running locally.";
         Debug.Log($"{latestUpdateMessage} LocalClientId={networkManager.LocalClientId}, IsHost={networkManager.IsHost}.");
         return true;
+    }
+
+    private async Task WaitForLocalHubPlayerAsync(NetworkManager networkManager) {
+        float timeoutAt = Time.realtimeSinceStartup + 10f;
+        while(networkManager != null && networkManager.IsHost && !networkManager.ShutdownInProgress) {
+            NetworkObject player = networkManager.LocalClient.PlayerObject;
+            if(player != null && player.IsSpawned) return;
+            if(Time.realtimeSinceStartup >= timeoutAt) break;
+            await Task.Delay(25);
+        }
+        throw new InvalidOperationException("Personal hub network did not produce a spawned local player.");
     }
 
     public void StopLocalHubNetwork() {
@@ -385,6 +459,8 @@ public class MultiplayerManager : MonoBehaviour {
                 new PlayerProperty("true", VisibilityPropertyOptions.Member));
             await currentSession.SaveCurrentPlayerDataAsync();
 
+            if(suppressMatchPreparationUntilHubState || returningToHub) return;
+
             if(!currentSession.IsHost) {
                 latestUpdateMessage = "Waiting for the party host to connect the match.";
                 return;
@@ -394,6 +470,8 @@ public class MultiplayerManager : MonoBehaviour {
             float timeoutAt = Time.realtimeSinceStartup + 30f;
             while(Time.realtimeSinceStartup < timeoutAt && currentSession.Players.Any(p => !IsPlayerPrepared(p)))
                 await Task.Delay(200);
+
+            if(suppressMatchPreparationUntilHubState || returningToHub) return;
 
             if(currentSession.Players.Any(p => !IsPlayerPrepared(p))) {
                 latestUpdateMessage = "Match launch timed out while waiting for party members.";
@@ -462,6 +540,21 @@ public class MultiplayerManager : MonoBehaviour {
         if(currentSession == null) return;
 
         UnsubscribeFromPartyChanges();
+        // Transfer the lobby before leaving so a normal Quit does not rely on
+        // the service's arbitrary automatic replacement selection.
+        if(currentSession.IsHost) {
+            string successor = PreferredHostId(true);
+            if(!string.IsNullOrEmpty(successor)) {
+                try {
+                    IHostSession host = currentSession.AsHost();
+                    host.Host = successor;
+                    await host.SavePropertiesAsync();
+                } catch(Exception error) {
+                    Debug.LogWarning($"Could not transfer host before leaving: {error.Message}");
+                }
+            }
+        }
+
         await currentSession.LeaveAsync();
         currentSession = null;
         multiplayerJoinCode = null;
@@ -477,26 +570,8 @@ public class MultiplayerManager : MonoBehaviour {
     /// Returns from a match while retaining party membership.
     /// The host stops Relay; party clients observe the session network stop.
     /// </summary>
-    public async void LeaveGame() {
-        try {
-            if(currentSession != null && currentSession.IsHost &&
-                currentSession.Network.State == NetworkState.Started) {
-                await currentSession.AsHost().Network.StopNetworkAsync();
-            }
-
-            await ResetMatchTransitionStateAsync();
-
-            if(NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening) {
-                NetworkManager.Singleton.Shutdown();
-            }
-
-            Cursor.lockState = CursorLockMode.None;
-            SceneManager.LoadScene(hubSceneName);
-        }
-        catch(Exception e) {
-            latestUpdateMessage = $"Failed to return to the personal hub: {e.Message}";
-            Debug.LogError(e);
-        }
+    public void LeaveGame() {
+        ReturnToHub();
     }
 
     private async Task ResetMatchTransitionStateAsync() {
@@ -517,6 +592,11 @@ public class MultiplayerManager : MonoBehaviour {
 
     public async void ExitGame() {
         try {
+            if(currentSession != null && currentSession.IsHost &&
+               currentSession.Network.State == NetworkState.Started) {
+                try { await currentSession.AsHost().Network.StopNetworkAsync(); }
+                catch(Exception error) { Debug.LogWarning($"Could not stop match network on quit: {error.Message}"); }
+            }
             await LeavePartyAsync();
         }
         catch(Exception e) {
@@ -548,13 +628,24 @@ public class MultiplayerManager : MonoBehaviour {
         await Task.Yield();
         try {
             Cursor.lockState = CursorLockMode.None;
-            await ResetMatchTransitionStateAsync();
+            if(currentSession != null && currentSession.IsHost &&
+                NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer &&
+                currentSession.Network.State == NetworkState.Started) {
+                await currentSession.AsHost().Network.StopNetworkAsync();
+            }
+            try { await ResetMatchTransitionStateAsync(); }
+            catch(Exception error) {
+                Debug.LogWarning($"Could not reset party match state during hub recovery: {error.Message}");
+            }
+            if(currentSession == null || currentSession.IsHost ||
+               (currentSession.Properties.TryGetValue(MatchStateProperty, out var hubState) &&
+                hubState.Value == "Hub"))
+                suppressMatchPreparationUntilHubState = false;
 
-            // The host shuts down its match network in LeaveGame. The client must
-            // also stop its disconnected Relay client so HubManager can start a
-            // fresh local host when Hub1 loads.
+            // Both host and clients must finish shutdown before HubManager can
+            // start a new host and spawn the personal hub's player.
             NetworkManager networkManager = NetworkManager.Singleton;
-            if(networkManager != null && networkManager.IsListening) {
+            if(networkManager != null) {
                 await ShutdownClientNetworkAndWait(networkManager);
             }
 
@@ -566,31 +657,25 @@ public class MultiplayerManager : MonoBehaviour {
         }
         finally {
             returningToHub = false;
+            if(IsPartyHost) RebalancePartyHost();
         }
     }
 
     private async Task ShutdownClientNetworkAndWait(NetworkManager networkManager) {
-        if(!networkManager.IsListening) return;
+        if(networkManager == null) return;
+        if(!networkManager.ShutdownInProgress &&
+            (networkManager.IsListening || networkManager.IsClient || networkManager.IsServer))
+            networkManager.Shutdown();
 
-        var stopped = new TaskCompletionSource<bool>();
-        System.Action<bool> stoppedHandler = null;
-        stoppedHandler = _ => {
-            networkManager.OnClientStopped -= stoppedHandler;
-            stopped.TrySetResult(true);
-        };
-
-        networkManager.OnClientStopped += stoppedHandler;
-        networkManager.Shutdown();
-
-        Task timeout = Task.Delay(TimeSpan.FromSeconds(10));
-        Task completed = await Task.WhenAny(stopped.Task, timeout);
-        networkManager.OnClientStopped -= stoppedHandler;
-
-        if(completed != stopped.Task) {
-            throw new TimeoutException("Timed out waiting for the match NetworkManager to stop before returning to Hub1.");
+        // NGO 1.12 invokes OnClientStopped before clearing its roles and finishing
+        // cleanup. Poll on later Unity frames instead of resuming inside that event.
+        float timeoutAt = Time.realtimeSinceStartup + 10f;
+        while(networkManager != null && (networkManager.ShutdownInProgress ||
+            networkManager.IsListening || networkManager.IsClient || networkManager.IsServer)) {
+            if(Time.realtimeSinceStartup >= timeoutAt)
+                throw new TimeoutException("Timed out waiting for the match NetworkManager to fully stop before loading the hub.");
+            await Task.Delay(25);
         }
-
-        await stopped.Task;
         Debug.Log("NetworkManager fully stopped; safe to start the personal hub host.");
     }
 

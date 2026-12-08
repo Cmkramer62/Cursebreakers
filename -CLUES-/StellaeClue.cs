@@ -51,13 +51,13 @@ public class StellaeClue : NetworkBehaviour {
     // Simply starts a timer of duration x, and then destroys itself after that duration.
     private IEnumerator LifecycleTimer() {
         yield return new WaitForSeconds(duration);
-        emitterScript.RemoveLastCrystal();
-        
-        if(stellaeScript != null) {
-            // (The player may not have come into contact with this clue ever.)
-            stellaeScript.RemoveAtCollider(GetComponent<Collider>());
-        }
-        NetworkObject.Despawn();
+        if(IsSpawned) NetworkObject.Despawn();
+    }
+
+    public override void OnNetworkDespawn() {
+        StopAllCoroutines();
+        if(IsServer && emitterScript != null)
+            emitterScript.RemoveClue(gameObject);
     }
 
     private void Awake() {
@@ -69,14 +69,17 @@ public class StellaeClue : NetworkBehaviour {
     }
 
     public void PlayerWithAlgorEntered() {
+        if(!IsSpawned || !IsServer) return;
         playersWithAlgorPresent.Value++;
     }
 
     public void PlayerWithAlgorLeft() {
-        playersWithAlgorPresent.Value--;
+        if(!IsSpawned || !IsServer) return;
+        playersWithAlgorPresent.Value = Mathf.Max(0, playersWithAlgorPresent.Value - 1);
     }
 
     private void Update() {
+        if(!IsSpawned) return;
         charging = playersWithAlgorPresent.Value > 0;
 
         if(charging && !kill) {

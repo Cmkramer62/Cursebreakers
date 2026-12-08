@@ -33,15 +33,19 @@ public class RadiatioClueEmitter : MonoBehaviour {
     private bool initialDelayDone = false;
     public GameObject realEMFCLUE;
     [SerializeField] private float maxDistance = 50f;
+    private bool realEmissionStarted;
+    private bool IsServer => NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
 
     private void OnEnable() {
-        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+        if(IsServer)
             StartCoroutine(EmitEMFFakeClues());
     }
 
     public void StartRealEMF() {
-        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
-            StartCoroutine(EmitRealEMF());
+        if(!IsServer || realEmissionStarted || realEMFCLUE != null)
+            return;
+        realEmissionStarted = true;
+        StartCoroutine(EmitRealEMF());
     }
 
     // Emitting the real EMF Clue. Only one on the whole map.
@@ -64,6 +68,9 @@ public class RadiatioClueEmitter : MonoBehaviour {
             initialDelayDone = true;
         }
         // Only spawn if the amount of crystals out is less than the allowed amount.
+        if(!IsServer)
+            yield break;
+        spawnedEMFClues.RemoveAll(clue => clue == null);
         if(spawnedEMFClues.Count <= maxEMFCluesAtOnce) {
             RandomizeRayDirection();
             // One Ray.
@@ -85,14 +92,16 @@ public class RadiatioClueEmitter : MonoBehaviour {
         StartCoroutine(EmitEMFFakeClues());
     }
 
-    // Called by death of individual crystal. Removes from this list.
-    // Removing at 1 or 0 because they die in chronological order of spawning. Except the original, which has infinite life.
-    public void RemoveLastCrystal() {
-        if(realEMFCLUE != null) spawnedEMFClues.RemoveAt(1);
-        else spawnedEMFClues.RemoveAt(0);
+    // Random lifetimes mean clues can expire in any order.
+    public void RemoveClue(GameObject clue) {
+        spawnedEMFClues.Remove(clue);
+        if(realEMFCLUE == clue)
+            realEMFCLUE = null;
     }
 
     private void SpawnEMFClue(RaycastHit hit, int duration, bool realOne) {
+        if(!IsServer)
+            return;
         Vector3 spawnPosition =
             hit.point + hit.normal * surfaceOffset;
 
@@ -122,11 +131,6 @@ public class RadiatioClueEmitter : MonoBehaviour {
 
 
         EMFclueReference.GetComponent<NetworkObject>().Spawn();
-
-        if(emitImmediately) {
-            EMFclueReference.GetComponent<AlgorClue>().targetObject = this.gameObject;
-            EMFclueReference.GetComponent<AlgorClue>().EmitParticle();
-        }
 
         spawnedEMFClues.Add(EMFclueReference);
         if(realOne) realEMFCLUE = EMFclueReference;

@@ -53,8 +53,15 @@ public class HubManager : MonoBehaviour {
 
         MultiplayerManager.Instance.OnStringChanged += OnErrorCodeChanged;
         MultiplayerManager.Instance.OnPartyChanged += RefreshPartyStatus;
-        await MultiplayerManager.Instance.StartLocalHubNetworkAsync();
-        RefreshPartyStatus();
+        try {
+            await MultiplayerManager.Instance.StartLocalHubNetworkAsync();
+            if(this != null) RefreshPartyStatus();
+        }
+        catch(Exception e) {
+            if(MultiplayerManager.Instance != null)
+                MultiplayerManager.Instance.latestUpdateMessage = $"Could not start the personal hub: {e.Message}";
+            Debug.LogException(e);
+        }
     }
 
     private void OnDestroy() {

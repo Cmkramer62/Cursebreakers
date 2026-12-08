@@ -9,24 +9,24 @@ public class HolyWaterProjectile : MonoBehaviour {
     [SerializeReference] private float duration = 5f;
 
     // AUDIO
-    [SerializeField] private AudioSource source;
     [SerializeField] private AudioClip[] waterSplashClips;
+    public AudioClip[] SplashClips => waterSplashClips;
 
     public void Awake() {
         StartCoroutine(DeathTimer());
-        source.pitch = Random.Range(.9f, 1.1f);
-        source.PlayOneShot(waterSplashClips[Random.Range(0, waterSplashClips.Length)]);
+        // This collision projectile only exists on the server. HolyWater's client
+        // RPC plays its splash on every listener, including the host, exactly once.
     }
 
     private void OnTriggerEnter(Collider other) {
-        if(hasHit)
+        if(hasHit || NetworkManager.Singleton == null || !NetworkManager.Singleton.IsServer)
             return;
 
         Debug.Log("water touch: " + other.name);
 
-        ProfanusClue blood = other.GetComponent<ProfanusClue>();
+        ProfanusClue blood = other.GetComponentInParent<ProfanusClue>();
 
-        if(blood == null)
+        if(blood == null || !blood.IsSpawned)
             return;
 
         hasHit = true;

@@ -34,6 +34,7 @@ public class AlgorClue : NetworkBehaviour {
 
     [SerializeField] private NetworkVariable<int> playersWithAlgorPresent = new NetworkVariable<int>(0);
     [SerializeField] private bool kill = false;
+    private NetworkVariable<bool> expiring = new NetworkVariable<bool>(false);
 
 
     // SOUND Section
@@ -67,24 +68,32 @@ public class AlgorClue : NetworkBehaviour {
 
     // Simply starts a timer of duration x, and then destroys itself after that duration.
     private IEnumerator LifecycleTimer() {
-        yield return new WaitForSeconds(duration - 5);
+        yield return new WaitForSeconds(Mathf.Max(0, duration - 5));
 
         kill = true;
+        expiring.Value = true;
         //StopParticle();
 
         yield return new WaitForSeconds(5f);
         // kill self
-        if(thermometerScript != null) thermometerScript.RemoveAlgorClue(GetComponent<Collider>());
-        emitterScript.RemoveLastCrystal();
-        NetworkObject.Despawn();
+        if(IsSpawned)
+            NetworkObject.Despawn();
+    }
+
+    public override void OnNetworkDespawn() {
+        StopAllCoroutines();
+        if(IsServer && emitterScript != null)
+            emitterScript.RemoveCrystal(gameObject);
     }
 
     public void PlayerWithAlgorEntered() {
+        if(!IsSpawned || !IsServer) return;
         playersWithAlgorPresent.Value++;
     }
 
     public void PlayerWithAlgorLeft() {
-        playersWithAlgorPresent.Value--;
+        if(!IsSpawned || !IsServer) return;
+        playersWithAlgorPresent.Value = Mathf.Max(0, playersWithAlgorPresent.Value - 1);
     }
 
 
@@ -100,12 +109,13 @@ public class AlgorClue : NetworkBehaviour {
         //GetComponentInChildren<Animator>().SetBool("Active", false);
     }
     private void Update() {
+        if(!IsSpawned) return;
         charging = playersWithAlgorPresent.Value > 0;
 
         if(!realCrystal.Value)
             return;
 
-        if(charging && !kill) {
+        if(charging && !kill && !expiring.Value) {
             // Build charge on the server.
             if(IsServer && charge.Value < MaxCharge) {
                 charge.Value = Mathf.Min(

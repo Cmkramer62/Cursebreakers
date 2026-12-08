@@ -49,7 +49,7 @@ public class LightFlicker : NetworkBehaviour {
     private IEnumerator StartCycleBuffer() {
         yield return new WaitForSeconds(.3f);
         if(alive && flicker) StartCoroutine(AwakenLight());
-        if(!alive) TurnOffLightServerRpc(false);
+        if(!alive) ApplyLightState(false, false, false);
     }
 
     private IEnumerator AwakenLight() {
@@ -127,17 +127,13 @@ public class LightFlicker : NetworkBehaviour {
      */
     [ServerRpc(RequireOwnership = false)]
     public void TurnOffLightServerRpc(bool flickerOff) {
+        alive = false;
         TurnOffLightClientRpc(flickerOff);
     }
 
     [ClientRpc]
     private void TurnOffLightClientRpc(bool flickerOff) {
-        alive = false;
-        forceChange = true;
-
-        if(flickerOff) StartCoroutine(StartFlickerLight());
-        else StartCoroutine(KillLight());
-        interactSource.PlayOneShot(turnOffSound);
+        ApplyLightState(false, flickerOff, true);
     }
 
     /*
@@ -146,16 +142,14 @@ public class LightFlicker : NetworkBehaviour {
      */
     [ServerRpc]
     public void BlowUpLightServerRpc() {
+        alive = false;
         BlowUpLightClientRpc();
     }
 
     [ClientRpc]
     private void BlowUpLightClientRpc() {
-        alive = false;
-        forceChange = true;
-
-        StartCoroutine(KillLight());
-        interactSource.PlayOneShot(blowUpSound);
+        ApplyLightState(false, false, false);
+        if(interactSource != null) interactSource.PlayOneShot(blowUpSound);
         blowUpParticles.Play();
         if(usesParticles) aliveParticles.Stop();
 
@@ -164,26 +158,41 @@ public class LightFlicker : NetworkBehaviour {
 
     [ServerRpc(RequireOwnership = false)]
     public void InvertLightStateServerRpc() {
-        InvertLightStateClientRpc();
+        alive = !alive;
+        SetLightStateClientRpc(alive);
     }
 
     [ClientRpc]
-    private void InvertLightStateClientRpc() {
-        if(alive) TurnOffLightServerRpc(false);
-        else {
-            alive = true;
-            forceChange = false;
-            StartCoroutine(AwakenLight());
-            interactSource.PlayOneShot(turnOnSound);
-        }
+    private void SetLightStateClientRpc(bool newState) {
+        ApplyLightState(newState, false, true);
+    }
+
+    private void ApplyLightState(bool newState, bool flickerOff, bool playSound) {
+        // Cancel old flicker timers so they cannot undo a manual switch operation.
+        StopAllCoroutines();
+        flickeringActive = false;
+        alive = newState;
+        forceChange = !newState;
+        if(makesNoise && flickeringSource != null) flickeringSource.Pause();
+        if(newState) StartCoroutine(AwakenLight());
+        else if(flickerOff) StartCoroutine(StartFlickerLight());
+        else StartCoroutine(KillLight());
+        if(playSound && interactSource != null)
+            interactSource.PlayOneShot(newState ? turnOnSound : turnOffSound);
     }
 
     [ServerRpc(RequireOwnership = false)]
     public void AfterlifeInvertLightStateServerRpc() {
         if(!alive) {
             int randomChanceOfBlowing = Random.Range(0, 21);
-            if(randomChanceOfBlowing == 0) BlowUpLightClientRpc();
-            else InvertLightStateClientRpc();
+            if(randomChanceOfBlowing == 0) {
+                alive = false;
+                BlowUpLightClientRpc();
+            }
+            else {
+                alive = true;
+                SetLightStateClientRpc(true);
+            }
         }
     }
 

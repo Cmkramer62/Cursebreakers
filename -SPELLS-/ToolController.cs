@@ -70,11 +70,12 @@ public class ToolController : NetworkBehaviour {
 
     // Update is called once per frame
     void Update() {
+        if(IsSpawned && IsServer)
+            UpdateTemp();
+
         if(!IsOwner) {
             return;
         }
-
-        UpdateTemp();
 
         if(!cycleCooldown && playerAlive && allowedToCycle && Input.GetAxis("Mouse ScrollWheel") > 0f) CycleDownServerRpc();
         else if(!cycleCooldown && playerAlive && allowedToCycle && Input.GetAxis("Mouse ScrollWheel") < 0f) CycleUpServerRpc();
@@ -211,7 +212,7 @@ public class ToolController : NetworkBehaviour {
 
     private void UpdateTemp() {
 
-        if(!playerItemMeshes[5].activeInHierarchy) {
+        if(!IsServer || !playerItemMeshes[5].activeInHierarchy) {
             return;
         }
         
@@ -219,8 +220,11 @@ public class ToolController : NetworkBehaviour {
         const float maxRange = 5f;
 
         float temperature = roomTemperature;
+        if(algorCrystalTransform == null)
+            algorCrystalTransform = playerItemMeshes[5].transform.GetChild(0);
 
         foreach(CursedObject cursedObject in cursedObjectsWithinRange) {
+            if(cursedObject == null) continue;
             float distance = Vector3.Distance(algorCrystalTransform.position, cursedObject.transform.position);
             float influence = 1f - Mathf.Clamp01(distance / maxRange);
 
@@ -229,7 +233,9 @@ public class ToolController : NetworkBehaviour {
 
         // Hidden ice
         //int hiddenIceAmount = playerItemMeshes[5].GetComponent<Thermometer>().AmountOfHiddenIceCrystalsNearby();
-        foreach(Collider col in playerItemMeshes[5].GetComponent<Thermometer>().collidersInside) {
+        Thermometer scanner = playerItemMeshes[5].GetComponent<Thermometer>();
+        scanner.PruneClues();
+        foreach(Collider col in scanner.collidersInside) {
             float iceDist = Vector3.Distance(algorCrystalTransform.position, col.transform.position);
             float influence = 1f - Mathf.Clamp01(iceDist / maxRange);
 

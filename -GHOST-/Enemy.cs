@@ -241,10 +241,11 @@ public class Enemy : NetworkBehaviour {
         agent.autoTraverseOffMeshLink = false;
         cachedTransform = gameObject.transform;
         originalWalkSpeed = walkSpeed;
+        appliedChaseAudioState = null;
         ConfigureChaseFootstepsSource();
         ConfigureChaseMurmurSource();
         chaseFootstepsActive.OnValueChanged += OnChaseFootstepsStateChanged;
-        if(IsClient && chaseFootstepsActive.Value)
+        if(IsClient)
             ApplyChaseFootstepsState(chaseFootstepsActive.Value);
 
         if(IsClient) {
@@ -253,13 +254,8 @@ public class Enemy : NetworkBehaviour {
             if(clientGameManager != null)
                 musicSource = clientGameManager.musicSource;
 
-            GhostVisionController vision =
-                FindAnyObjectByType<GhostVisionController>();
-
-            if(vision != null) {
-                vision.ghost = transform.Find("VFX Position");
-                Debug.Log("Ghost VFX reference assigned on client!");
-            }
+            // GhostVisionController resolves its own scene's ghost and retries when
+            // network spawn precedes the local camera/controller becoming available.
         }
 
         if(IsServer) {
@@ -284,15 +280,30 @@ public class Enemy : NetworkBehaviour {
     }
 
     /// <summary>Unregister callbacks so a despawned ghost cannot retain subscriptions.</summary>
-    private void OnDestroy() {
+    public override void OnNetworkDespawn() {
+        CleanupChaseAudio();
+        UnregisterServerCallbacks();
+    }
+
+    public override void OnDestroy() {
+        CleanupChaseAudio();
+        UnregisterServerCallbacks();
+        base.OnDestroy();
+    }
+
+    private void CleanupChaseAudio() {
         chaseFootstepsActive.OnValueChanged -= OnChaseFootstepsStateChanged;
         if(murmurFadeRoutine != null)
             StopCoroutine(murmurFadeRoutine);
+        murmurFadeRoutine = null;
+        appliedChaseAudioState = null;
         if(chaseFootstepsSource != null)
             chaseFootstepsSource.Stop();
         if(chaseMurmurSource != null)
             chaseMurmurSource.Stop();
+    }
 
+    private void UnregisterServerCallbacks() {
         if(NetworkManager.Singleton != null) {
             NetworkManager.Singleton.OnClientConnectedCallback -= OnClientConnected;
             NetworkManager.Singleton.OnClientDisconnectCallback -= OnClientDisconnected;
@@ -415,8 +426,12 @@ public class Enemy : NetworkBehaviour {
 
     /// <summary>Update local presentation and advance authoritative ghost AI on the server.</summary>
     private void Update() {
-        if(IsClient && IsSpawned)
+        if(IsClient && IsSpawned) {
+            // Audio playback is local. Retry if a state notification arrived before
+            // the source was ready, or playback was interrupted during the chase.
+            ApplyChaseFootstepsState(chaseFootstepsActive.Value);
             UpdateHeadLookTarget();
+        }
 
         UpdateAnimatorPresentation();
 
@@ -668,13 +683,13 @@ public class Enemy : NetworkBehaviour {
 
     /// <summary>Start or stop the local footstep loop without fading.</summary>
     private void ApplyChaseFootstepsState(bool isActive) {
-        if(!IsClient || appliedChaseAudioState == isActive)
+        if(!IsClient)
             return;
-        appliedChaseAudioState = isActive;
 
         if(chaseFootstepsSource != null && chaseFootstepsSource.clip != null) {
             if(isActive) {
-                if(!chaseFootstepsSource.isPlaying)
+                if(chaseFootstepsSource.isActiveAndEnabled && !AudioListener.pause &&
+                    !chaseFootstepsSource.isPlaying)
                     chaseFootstepsSource.Play();
             }
             else if(chaseFootstepsSource.isPlaying) {
@@ -682,7 +697,12 @@ public class Enemy : NetworkBehaviour {
             }
         }
 
-        ApplyChaseMurmurState(isActive);
+        // Only the fading track uses a transition guard; checking the footsteps
+        // every frame must not restart the murmur fade every frame.
+        if(appliedChaseAudioState != isActive) {
+            appliedChaseAudioState = isActive;
+            ApplyChaseMurmurState(isActive);
+        }
     }
 
     /// <summary>Cache the authored full volume and start the murmur track silent.</summary>

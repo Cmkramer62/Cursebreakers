@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using UnityEngine;
 using Unity.Netcode;
 using UnityEngine.Animations;
-using UnityEngine.SceneManagement;
 public class Radiatio : NetworkBehaviour  {
 
     public bool allowedToScan = true;
@@ -20,16 +19,10 @@ public class Radiatio : NetworkBehaviour  {
     public GameObject magicCanvasExlamationPointGlyph;
     public GameObject particles, canvas;
     [SerializeField] private GameObject chainsGlowing, chainsNormal;
-    private int amountOfEMFInside = 0;
+    private readonly Dictionary<Collider, RadiatioClue> cluesInside = new Dictionary<Collider, RadiatioClue>();
+    private readonly List<Collider> expiredColliders = new List<Collider>();
 
-    /*
-     * On a tick, set the scanner's lights to be what the value of defaultEMF is in the Tool Controller.
-     * 
-     * Bug: I can see the lights work. But only on the host, for the friend's scanner. Host's own scanner and both scanners of the client
-     * are not working.
-     * 
-     * Read chat's response about this.
-     */
+    // The server detects overlaps; ToolController replicates the smoothed display level.
 
     public override void OnNetworkSpawn() {
         toolController.amountOfRadiatioDetected.OnValueChanged += OnRadiatingCursesAmountChanged;
@@ -42,14 +35,17 @@ public class Radiatio : NetworkBehaviour  {
     }
 
     private IEnumerator DelayedSpawning() {
-
-        yield return WaitForNetworkSceneLoad();
+        yield return null;
+        if(!IsSpawned) yield break;
 
         if(!spawnedObj) {
             spawnedObj = true;
 
-            particles = GameObject.Instantiate(scannerVFX);
-            canvas = GameObject.Instantiate(scannerCanvas);
+            // The player may be spawned in the hub before the network scene
+            // switch. Parent both effects to the player so their targets and
+            // lifetime remain together across that switch.
+            particles = GameObject.Instantiate(scannerVFX, NetworkObject.transform);
+            canvas = GameObject.Instantiate(scannerCanvas, NetworkObject.transform);
 
             //Debug.Log($"Created particles: {particles.name}, ID: {particles.GetInstanceID()}");
             //Debug.Log($"Created canvas: {canvas.name}, ID: {canvas.GetInstanceID()}");
@@ -114,7 +110,8 @@ public class Radiatio : NetworkBehaviour  {
             chainsGlowing.SetActive(true);
             chainsNormal.SetActive(false);
 
-            OnScannerChanged(0, toolController.realEMFLevel.Value);
+            OnScannerChanged(0, toolController.visibleEMFLevel.Value);
+            OnRadiatingCursesAmountChanged(0, toolController.amountOfRadiatioDetected.Value);
             particles.GetComponent<DelayFollow>().enabled = true;
             canvas.GetComponent<DelayFollow>().enabled = true;
         }
@@ -133,8 +130,9 @@ public class Radiatio : NetworkBehaviour  {
             particles.GetComponent<DelayFollow>().enabled = false;
             canvas.GetComponent<DelayFollow>().enabled = false;
         }
-        amountOfEMFInside = 0;
-        toolController.realEMFLevel.Value = 0;
+        cluesInside.Clear();
+        if(IsSpawned && IsServer && toolController != null && toolController.IsSpawned)
+            toolController.realEMFLevel.Value = 0;
         // play shrink anim on uI
     }
 
@@ -178,59 +176,65 @@ public class Radiatio : NetworkBehaviour  {
         }
     }
 
-    private IEnumerator WaitForNetworkSceneLoad() {
-        MultiplayerManager multiplayerManager = MultiplayerManager.Instance;
-        string hubSceneName = multiplayerManager != null ? multiplayerManager.hubSceneName : "Hub 1";
-        bool loadingMatchFromHub = SceneManager.GetActiveScene().name == hubSceneName &&
-            multiplayerManager != null && multiplayerManager.IsMatchTransitioning;
-
-        // Hub1 is already a complete playable scene. Only wait when it is the temporary
-        // active scene during the coordinated transition into a match.
-        if(SceneManager.GetActiveScene().isLoaded && !loadingMatchFromHub)
-            yield break;
-
-        bool sceneLoaded = false;
-
-        void OnSceneEvent(SceneEvent sceneEvent) {
-            if(sceneEvent.SceneEventType == SceneEventType.LoadEventCompleted) {
-                sceneLoaded = true;
-            }
-        }
-
-        NetworkManager.Singleton.SceneManager.OnSceneEvent += OnSceneEvent;
-
-        while(!sceneLoaded) {
-            yield return null;
-        }
-
-        NetworkManager.Singleton.SceneManager.OnSceneEvent -= OnSceneEvent;
+    public override void OnNetworkDespawn() {
+        toolController.amountOfRadiatioDetected.OnValueChanged -= OnRadiatingCursesAmountChanged;
+        toolController.visibleEMFLevel.OnValueChanged -= OnScannerChanged;
+        cluesInside.Clear();
+        if(particles != null) Destroy(particles);
+        if(canvas != null) Destroy(canvas);
+        particles = null;
+        canvas = null;
+        spawnedObj = false;
+        magicCanvasGlyphs.Clear();
+        magicCanvasExlamationPointGlyph = null;
     }
 
     private void OnTriggerEnter(Collider other) {
-        if(!IsOwner)
+        TrackClue(other);
+    }
+
+    private void OnTriggerStay(Collider other) {
+        // Also recover overlaps when the spell is equipped inside an existing clue.
+        TrackClue(other);
+    }
+
+    private void TrackClue(Collider other) {
+        // ToolController's readings are server-written, including for remote players.
+        if(!IsSpawned || !IsServer || !isActiveAndEnabled || !other.CompareTag("EMFClue"))
             return;
 
-        if(other.CompareTag("EMFClue")) {
-            Debug.Log("Detected emf clue.");
-            //collidersInside.Add(other);
-            amountOfEMFInside++;
-            toolController.realEMFLevel.Value = other.GetComponent<RadiatioClue>().emfLevel.Value;
+        RadiatioClue clue = other.GetComponentInParent<RadiatioClue>();
+        if(clue != null && clue.IsSpawned) {
+            cluesInside[other] = clue;
+            RefreshReading();
         }
     }
 
     private void OnTriggerExit(Collider other) {
-        if(!IsOwner)
-            return;
+        if(IsSpawned && IsServer && cluesInside.Remove(other))
+            RefreshReading();
+    }
 
-        if(other.CompareTag("EMFClue")) {
-            Debug.Log("Left emf clue.");
+    private void FixedUpdate() {
+        if(IsSpawned && IsServer && cluesInside.Count > 0)
+            RefreshReading();
+    }
 
-            amountOfEMFInside--;
-            if(amountOfEMFInside <= 0) {
-                amountOfEMFInside = 0;
-                toolController.realEMFLevel.Value = 0;
+    private void RefreshReading() {
+        int strongestLevel = 0;
+        expiredColliders.Clear();
+        foreach(var entry in cluesInside) {
+            if(entry.Key == null || !entry.Key.enabled || !entry.Key.gameObject.activeInHierarchy ||
+                entry.Value == null || !entry.Value.IsSpawned) {
+                expiredColliders.Add(entry.Key);
+                continue;
             }
+            strongestLevel = Mathf.Max(strongestLevel, entry.Value.emfLevel.Value);
         }
+        foreach(Collider expired in expiredColliders)
+            cluesInside.Remove(expired);
+
+        toolController.realEMFLevel.Value = strongestLevel;
     }
 
 }

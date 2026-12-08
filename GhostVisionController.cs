@@ -52,6 +52,7 @@ public class GhostVisionController : MonoBehaviour {
     private float nextAutomaticSurgeTime;
 
     private Enemy ghostScript;
+    private float nextReferenceSearchTime;
 
     private static readonly int GhostScreenPositionID =
         Shader.PropertyToID("_GhostScreenPosition");
@@ -60,6 +61,7 @@ public class GhostVisionController : MonoBehaviour {
         // Renderer intensity and shader globals survive scene changes.
         // Stay off until Update finds a valid camera and ghost.
         ghostScript = null;
+        nextReferenceSearchTime = 0f;
         ResetEffect();
         ScheduleNextAutomaticSurge();
     }
@@ -77,8 +79,44 @@ public class GhostVisionController : MonoBehaviour {
         Shader.SetGlobalVector(GhostScreenPositionID, new Vector4(-10f, -10f, -1f, 0f));
     }
 
-    private void Update() {
-        if(playerCamera == null || ghost == null) {
+    private void ResolveReferences() {
+        if(ghost != null && (ghostScript == null || !ghost.IsChildOf(ghostScript.transform)))
+            ghostScript = ghost.GetComponentInParent<Enemy>();
+
+        bool validGhost = ghost != null && ghostScript != null && ghostScript.IsSpawned &&
+            ghostScript.gameObject.scene == gameObject.scene;
+        if(validGhost && playerCamera != null && playerCamera.isActiveAndEnabled)
+            return;
+        if(Time.unscaledTime < nextReferenceSearchTime) return;
+        nextReferenceSearchTime = Time.unscaledTime + 0.5f;
+
+        // Each client has its own scene camera. Never bind a camera from an old scene.
+        if(playerCamera == null || !playerCamera.isActiveAndEnabled) {
+            foreach(Camera candidate in Camera.allCameras) {
+                if(candidate.gameObject.scene == gameObject.scene && candidate.CompareTag("MainCamera")) {
+                    playerCamera = candidate;
+                    break;
+                }
+            }
+        }
+
+        if(!validGhost) {
+            ghost = null;
+            ghostScript = null;
+            foreach(Enemy candidate in FindObjectsByType<Enemy>(FindObjectsSortMode.None)) {
+                if(!candidate.IsSpawned || candidate.gameObject.scene != gameObject.scene) continue;
+                ghostScript = candidate;
+                ghost = candidate.transform.Find("VFX Position");
+                if(ghost == null) ghost = candidate.transform;
+                break;
+            }
+        }
+    }
+
+    private void LateUpdate() {
+        // Network spawn and scene activation can happen in either order on clients.
+        ResolveReferences();
+        if(playerCamera == null || !playerCamera.isActiveAndEnabled || ghost == null) {
             ResetEffect();
             ghostScript = null;
             return;
@@ -87,7 +125,8 @@ public class GhostVisionController : MonoBehaviour {
             ghostScript = ghost.GetComponentInParent<Enemy>();
         }
 
-        if(ghostScript == null || !ghostScript.isActiveAndEnabled || !ghostScript.IsSpawned) {
+        if(ghostScript == null || !ghostScript.isActiveAndEnabled || !ghostScript.IsSpawned ||
+            ghostScript.gameObject.scene != gameObject.scene) {
             ResetEffect();
             return;
         }

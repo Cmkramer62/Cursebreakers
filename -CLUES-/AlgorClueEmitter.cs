@@ -36,17 +36,25 @@ public class AlgorClueEmitter : MonoBehaviour {
 
     private bool initialDelayDone = false;
     public bool releaseRealCrystals = false;
+    private bool IsServer => NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
 
     private void OnEnable() {
-        //if(transform.parent.parent.GetComponent<Enemy>().IsServer)
+        if(IsServer)
             StartCoroutine(EmitCrystals());
     }
 
+    private void OnDisable() {
+        StopAllCoroutines();
+    }
+
     private IEnumerator EmitCrystals() {
+        if(!IsServer) yield break;
         if(!initialDelayDone) {
             yield return new WaitForSeconds(Random.Range(10, 35));
             initialDelayDone = true;
         }
+        if(!IsServer) yield break;
+        spawnedCrystals.RemoveAll(crystal => crystal == null);
         // Only spawn if the amount of crystals out is less than the allowed amount.
         if(spawnedCrystals.Count <= maxCrystalsAtOnce) {
             RandomizeRayDirection();
@@ -86,11 +94,12 @@ public class AlgorClueEmitter : MonoBehaviour {
     }
 
     // Called by death of individual crystal. Removes from this list.
-    public void RemoveLastCrystal() {
-        spawnedCrystals.RemoveAt(0);
+    public void RemoveCrystal(GameObject crystal) {
+        spawnedCrystals.Remove(crystal);
     }
 
     private void SpawnCrystal(RaycastHit hit, int duration) {
+        if(!IsServer) return;
         // Move the crystal slightly away from the surface
         // to prevent z-fighting/intersection.
         Vector3 spawnPosition =

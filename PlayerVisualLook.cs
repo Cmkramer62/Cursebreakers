@@ -29,23 +29,23 @@ public class PlayerVisualLook : NetworkBehaviour {
     private Quaternion headInitialLocalRotation;
     private MouseLook localMouseLook;
     private float currentHeadYaw;
-    private float previousRootYaw;
-    private Quaternion skeletonInitialLocalRotation;
+    private ClientNetworkAnimator networkAnimator;
     private Quaternion skeletonInitialWorldRotation;
     private float initialRootYaw;
     private float visualBodyYaw;
     [SerializeField] private float visualBodyTurnSpeed = 120f;
+    [SerializeField] private float movingBodyTurnSpeed = 720f;
 
     [Header("Turn Animations")]
     [SerializeField] private float turnAnimationThreshold = 5f;
     private static readonly int TurnLeftHash = Animator.StringToHash("TurnLeft");
     private static readonly int TurnRightHash = Animator.StringToHash("TurnRight");
     private static readonly int IsTurningHash = Animator.StringToHash("IsTurning");
-    private float previousVisualBodyYaw;
     private bool wasBodyTurning;
 
     [Header("Movement Detection")]
-    [SerializeField] private float movementThreshold = 0.02f;
+    [Tooltip("Horizontal speed in world units per second.")]
+    [SerializeField] private float movementThreshold = 0.1f;
     private Vector3 previousRootPosition;
     public bool isVisuallyMoving;
 
@@ -57,6 +57,7 @@ public class PlayerVisualLook : NetworkBehaviour {
     public override void OnNetworkSpawn() {
         if(characterAnimator == null)
             characterAnimator = GetComponent<Animator>();
+        networkAnimator = GetComponent<ClientNetworkAnimator>();
 
         if(characterAnimator != null &&
             characterAnimator.isHuman) {
@@ -70,15 +71,14 @@ public class PlayerVisualLook : NetworkBehaviour {
         else
             Debug.LogWarning("PlayerVisualLook: Could not find the humanoid Head bone.", this);
 
-        if(skeletonRoot == null) 
+        if(skeletonRoot == null) {
             Debug.LogWarning("PlayerVisualLook: Skeleton Root has not been assigned.", this);
+            return;
+        }
 
-        previousRootYaw = transform.eulerAngles.y;
-        skeletonInitialLocalRotation = skeletonRoot.localRotation;
         initialRootYaw = transform.eulerAngles.y;
         visualBodyYaw = initialRootYaw;
-
-        previousVisualBodyYaw = visualBodyYaw;
+        wasBodyTurning = false;
 
         skeletonInitialWorldRotation = skeletonRoot.rotation;
 
@@ -97,27 +97,47 @@ public class PlayerVisualLook : NetworkBehaviour {
 
 
     private void LateUpdate() {
-        if(!IsSpawned || IsOwner || skeletonRoot == null)
+        if(!IsSpawned || skeletonRoot == null || characterAnimator == null || Time.deltaTime <= 0f)
             return;
 
         // Movement Detection
         Vector3 currentRootPosition = transform.position;
         Vector3 positionDelta = currentRootPosition - previousRootPosition;
         positionDelta.y = 0f;
-        isVisuallyMoving = positionDelta.sqrMagnitude > movementThreshold * movementThreshold;
+        isVisuallyMoving = positionDelta.sqrMagnitude / (Time.deltaTime * Time.deltaTime)
+            > movementThreshold * movementThreshold;
         previousRootPosition = currentRootPosition;
 
         float lookYaw = networkLookYaw.Value;
 
         // How far is the camera from the visible body's facing direction?
         float relativeYaw = Mathf.DeltaAngle(visualBodyYaw, lookYaw);
+        bool activeMovement = isVisuallyMoving || !characterAnimator.GetBool("Grounded")
+            || characterAnimator.GetBool("Walking") || characterAnimator.GetBool("Sprinting")
+            || characterAnimator.GetBool("LedgeHanging") || characterAnimator.GetBool("LedgeClimb")
+            || characterAnimator.GetBool("WallHangFront") || characterAnimator.GetBool("WallRunningLeft")
+            || characterAnimator.GetBool("WallRunningRight");
+        bool turnInPlace = !activeMovement && !characterAnimator.GetBool("Dead")
+            && Mathf.Abs(relativeYaw) > maxHeadYaw + (wasBodyTurning ? 0f : turnAnimationThreshold);
+
+        // Only the owner writes animation parameters; NetworkAnimator replicates them.
+        if(IsOwner) {
+            if(turnInPlace && !wasBodyTurning && networkAnimator != null)
+                networkAnimator.SetTrigger(relativeYaw < 0f ? TurnLeftHash : TurnRightHash);
+            if(!turnInPlace && wasBodyTurning && networkAnimator != null) {
+                networkAnimator.ResetTrigger(TurnLeftHash);
+                networkAnimator.ResetTrigger(TurnRightHash);
+            }
+            characterAnimator.SetBool(IsTurningHash, turnInPlace);
+        }
+        wasBodyTurning = turnInPlace;
 
         // Turn the visible body only when the head reaches its limit.
 
-        if(Mathf.Abs(relativeYaw) > maxHeadYaw || isVisuallyMoving) {
+        if(Mathf.Abs(relativeYaw) > maxHeadYaw || activeMovement) {
 
             float targetBodyYaw;
-            if(isVisuallyMoving) {
+            if(activeMovement) {
                 // While moving, face the direction the player is looking.
                 targetBodyYaw = lookYaw;
             }
@@ -129,34 +149,12 @@ public class PlayerVisualLook : NetworkBehaviour {
             visualBodyYaw = Mathf.MoveTowardsAngle(
                 visualBodyYaw,
                 targetBodyYaw,
-                visualBodyTurnSpeed * Time.deltaTime
+                (activeMovement ? movingBodyTurnSpeed : visualBodyTurnSpeed) * Time.deltaTime
             );
-
-            float bodyYawDelta = Mathf.DeltaAngle(
-                previousVisualBodyYaw,
-                visualBodyYaw
-            );
-
-            if(!wasBodyTurning && Mathf.Abs(bodyYawDelta) > 0.01f) {
-                if(bodyYawDelta < 0f)
-                    characterAnimator.SetTrigger(TurnLeftHash);
-                else
-                    characterAnimator.SetTrigger(TurnRightHash);
-            }
-
-            wasBodyTurning = true;
-            previousVisualBodyYaw = visualBodyYaw;
-        }
-        else {
-            wasBodyTurning = false;
-            previousVisualBodyYaw = visualBodyYaw;
         }
 
-        bool isTurning = Mathf.Abs(
-            Mathf.DeltaAngle(visualBodyYaw, lookYaw)
-        ) > maxHeadYaw;
-
-        characterAnimator.SetBool(IsTurningHash, isTurning);
+        // The first-person owner's skeleton keeps its existing presentation.
+        if(IsOwner) return;
 
         // Rotate the skeleton relative to its original world orientation,
         // independently of the networked root's changing yaw.
@@ -202,6 +200,7 @@ public class PlayerVisualLook : NetworkBehaviour {
             headPitchSpeed * Time.deltaTime
         );
 
+        if(visualHead == null) return;
         visualHead.localRotation =
             headInitialLocalRotation *
             Quaternion.Euler(

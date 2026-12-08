@@ -2,7 +2,6 @@ using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using Unity.Netcode;
-using UnityEngine.SceneManagement;
 
 public class SpellLux : NetworkBehaviour {
 
@@ -18,14 +17,16 @@ public class SpellLux : NetworkBehaviour {
     }
 
     private IEnumerator DelayedSpawning() {
-
-        yield return WaitForNetworkSceneLoad();
+        // The player can spawn while the hub is still the active scene during a
+        // match transition. Keep the effect with its player across scene loads.
+        yield return null;
+        if(!IsSpawned) yield break;
 
         if(!previouslySpawnedVFX) {
             previouslySpawnedVFX = true;
 
-            spawnedLightInstance = GameObject.Instantiate(lightPrefab);
-            gameObject.transform.parent.GetComponentInChildren<SpellStellae>().spawnedLightInstance = spawnedLightInstance;
+            spawnedLightInstance = GameObject.Instantiate(lightPrefab, NetworkObject.transform);
+            stellaeSpell.GetComponent<SpellStellae>().spawnedLightInstance = spawnedLightInstance;
             spawnedLightInstance.GetComponent<DelayFollow>().target = magicFollowPoint;
 
             spawnedLightInstance.transform.GetChild(0).gameObject.SetActive(false);
@@ -55,32 +56,10 @@ public class SpellLux : NetworkBehaviour {
         // play shrink anim on sphere?
     }
 
-    private IEnumerator WaitForNetworkSceneLoad() {
-        MultiplayerManager multiplayerManager = MultiplayerManager.Instance;
-        string hubSceneName = multiplayerManager != null ? multiplayerManager.hubSceneName : "Hub 1";
-        bool loadingMatchFromHub = SceneManager.GetActiveScene().name == hubSceneName &&
-            multiplayerManager != null && multiplayerManager.IsMatchTransitioning;
-
-        // Hub1 is already a complete playable scene. Only wait when it is the temporary
-        // active scene during the coordinated transition into a match.
-        if(SceneManager.GetActiveScene().isLoaded && !loadingMatchFromHub)
-            yield break;
-
-        bool sceneLoaded = false;
-
-        void OnSceneEvent(SceneEvent sceneEvent) {
-            if(sceneEvent.SceneEventType == SceneEventType.LoadEventCompleted) {
-                sceneLoaded = true;
-            }
-        }
-
-        NetworkManager.Singleton.SceneManager.OnSceneEvent += OnSceneEvent;
-
-        while(!sceneLoaded) {
-            yield return null;
-        }
-
-        NetworkManager.Singleton.SceneManager.OnSceneEvent -= OnSceneEvent;
+    public override void OnNetworkDespawn() {
+        if(spawnedLightInstance != null) Destroy(spawnedLightInstance);
+        spawnedLightInstance = null;
+        previouslySpawnedVFX = false;
     }
 }
 

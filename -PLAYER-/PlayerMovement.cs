@@ -30,6 +30,17 @@ public class PlayerMovement : NetworkBehaviour {
     public LayerMask groundMask;
 
     [SerializeField] Animator playerAnimator, armsAnimator;
+    private ClientNetworkAnimator bodyNetworkAnimator;
+
+    private void SetBodyTrigger(string trigger) {
+        if(bodyNetworkAnimator == null)
+            bodyNetworkAnimator = playerAnimator.GetComponent<ClientNetworkAnimator>();
+
+        if(bodyNetworkAnimator != null && bodyNetworkAnimator.IsSpawned)
+            bodyNetworkAnimator.SetTrigger(trigger);
+        else
+            playerAnimator.SetTrigger(trigger);
+    }
 
     public ConeLOSDetector enemyVisionScript;
 
@@ -585,17 +596,13 @@ public class PlayerMovement : NetworkBehaviour {
         PlayJumpEffects(true);
         if(currentWallIsSide) {
             // The clip name follows the direction of travel: a hop from a right wall moves left.
-            playerAnimator.ResetTrigger("Jump");
-            playerAnimator.SetTrigger(currentWallIsRightSide ? "WallHopRight" : "WallHopLeft");
+            SetBodyTrigger(currentWallIsRightSide ? "WallHopRight" : "WallHopLeft");
 
-            armsAnimator.ResetTrigger("Jump");
             armsAnimator.SetTrigger(currentWallIsRightSide ? "WallHopRight" : "WallHopLeft");
         }
         else {
-            playerAnimator.ResetTrigger("Jump");
-            playerAnimator.SetTrigger("WallHopFront");
+            SetBodyTrigger("WallHopFront");
 
-            armsAnimator.ResetTrigger("Jump");
             armsAnimator.SetTrigger("WallHopFront");
         }
 
@@ -620,9 +627,9 @@ public class PlayerMovement : NetworkBehaviour {
             playerSoundsManager.PlaySound(wallJump ? PlayerSoundsManager.PlayerSound.WallJumpGrunt : PlayerSoundsManager.PlayerSound.JumpGrunt);
         }
 
-        playerAnimator.SetTrigger("Jump");
+        if(!wallJump) SetBodyTrigger("Jump");
         playerAnimator.SetBool("InAirFromJump", true);
-        if(spellHeldIndex == 0 || spellHeldIndex == 1 || spellHeldIndex == 3 || spellHeldIndex == 4 || spellHeldIndex == 7) armsAnimator.SetTrigger("Jump");
+        if(!wallJump && (spellHeldIndex == 0 || spellHeldIndex == 1 || spellHeldIndex == 3 || spellHeldIndex == 4 || spellHeldIndex == 7)) armsAnimator.SetTrigger("Jump");
         armsAnimator.SetBool("Grounded", false);
         if(airRoutine != null) StopCoroutine(airRoutine);
         airRoutine = StartCoroutine(InAirFromJumpTimer());
@@ -753,7 +760,7 @@ public class PlayerMovement : NetworkBehaviour {
                     slideDirection = cachedTransform.forward;
                     horizontalVelocity = slideDirection * slideSpeed * speed;
                     Crouch(false);
-                    playerAnimator.SetTrigger("Slide");
+                    SetBodyTrigger("Slide");
                     armsAnimator.SetTrigger("Slide");
                     allowedToCrouch = false;
                     SlideEffectsServerRpc();

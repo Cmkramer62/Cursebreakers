@@ -20,6 +20,7 @@ public class SpellFulgor : NetworkBehaviour {
 
     [SerializeField] private ParticleSystem auraFlashParticles;
     private GameObject fulgorShadow;
+    private Coroutine personalFlashRoutine, visualFlashRoutine, cooldownRoutine;
 
 
 
@@ -36,21 +37,7 @@ public class SpellFulgor : NetworkBehaviour {
     private IEnumerator SetShadow() {
         yield return WaitForNetworkSceneLoad();
         if(IsOwner) {
-            fulgorShadow = GameObject.FindGameObjectWithTag("FulgorShadow");
-
-            LookAtConstraint constraint = fulgorShadow.GetComponent<LookAtConstraint>();
-            List<ConstraintSource> sources = new List<ConstraintSource>();
-            constraint.GetSources(sources);
-            ConstraintSource newSource = new ConstraintSource();
-            newSource.sourceTransform = transform;
-            newSource.weight = 1.0f;
-            sources.Add(newSource);
-            constraint.SetSources(sources);
-            constraint.enabled = true;
-            constraint.constraintActive = true;
-
-            //fulgorShadow.SetActive(false);
-            fulgorShadow.GetComponent<FulgorShadow>().SetState(false);
+            FindShadow();
         }
 
         gameObject.SetActive(false);
@@ -62,20 +49,49 @@ public class SpellFulgor : NetworkBehaviour {
     }
 
     private void OnDisable() {
+        StopFlashEffects();
+    }
+
+    public override void OnNetworkDespawn() {
+        StopFlashEffects();
+    }
+
+    private void StopFlashEffects() {
+        if(personalFlashRoutine != null) StopCoroutine(personalFlashRoutine);
+        if(visualFlashRoutine != null) StopCoroutine(visualFlashRoutine);
+        if(cooldownRoutine != null) StopCoroutine(cooldownRoutine);
+        personalFlashRoutine = visualFlashRoutine = cooldownRoutine = null;
         lightFlash.SetActive(false);
         //cameraUI.SetActive(false);
         flashOnCooldown = false;
-        fulgorShadow.GetComponent<FulgorShadow>().SetState(false);
+        if(IsOwner && fulgorShadow != null) {
+            fulgorShadow.GetComponent<FulgorShadow>().SetState(false);
+            fulgorShadow.GetComponent<FulgorShadow>().SetShadowLookAt(true);
+        }
+    }
+
+    private void FindShadow() {
+        if(fulgorShadow != null) return;
+        FulgorShadow shadow = FindAnyObjectByType<FulgorShadow>(FindObjectsInactive.Include);
+        if(shadow == null) return;
+        fulgorShadow = shadow.gameObject;
+        LookAtConstraint constraint = shadow.GetComponent<LookAtConstraint>();
+        constraint.SetSources(new List<ConstraintSource> {
+            new ConstraintSource { sourceTransform = transform, weight = 1f }
+        });
+        constraint.enabled = true;
+        constraint.constraintActive = true;
+        shadow.SetState(false);
     }
 
     // Update is called once per frame
     void Update() {
-        if(!IsOwner) return;
+        if(!IsSpawned || !IsOwner) return;
 
         if(KeyBindingManager.GetKeyDown(GameAction.UseAbility) && !flashOnCooldown) {
             TakePictureServerRpc();
             
-            StartCoroutine(Cooldown());
+            cooldownRoutine = StartCoroutine(Cooldown());
         }
 
         timer += Time.deltaTime;
@@ -91,13 +107,21 @@ public class SpellFulgor : NetworkBehaviour {
     [ServerRpc]
     void TakePictureServerRpc() {
         TakePictureClientRpc();
-        if(fulgorShadow.activeInHierarchy) StartCoroutine(FlashPersonalEffects());
+        GetComponentInParent<ToolController>().CameraAnimation();
     }
 
     [ClientRpc]
     void TakePictureClientRpc() {
-        StartCoroutine(FlashVisualEffects());
-        transform.parent.parent.parent.GetComponent<ToolController>().CameraAnimation();
+        if(!isActiveAndEnabled) return;
+        if(IsOwner) {
+            FindShadow();
+            if(fulgorShadow != null && fulgorShadow.activeInHierarchy && fulgorShadow.GetComponent<FulgorShadow>().keepOn) {
+                if(personalFlashRoutine != null) StopCoroutine(personalFlashRoutine);
+                personalFlashRoutine = StartCoroutine(FlashPersonalEffects());
+            }
+        }
+        if(visualFlashRoutine != null) StopCoroutine(visualFlashRoutine);
+        visualFlashRoutine = StartCoroutine(FlashVisualEffects());
         auraFlashParticles.Play();
         source.PlayOneShot(airWhooshClips[Random.Range(0, airWhooshClips.Length)]);
     }
@@ -123,6 +147,11 @@ public class SpellFulgor : NetworkBehaviour {
     // This layer everyone can see. In which case, this is not needed, and ppl other than
     // Caster can see the fulgor shadow. But for now, only the caster can see.
     private IEnumerator FlashPersonalEffects() {
+        FulgorShadow shadow = fulgorShadow.GetComponent<FulgorShadow>();
+        shadow.SetShadowLookAt(true);
+        shadow.ShadowTrigger();
+        // The raycast must test the newly moved shadow, not its previous flash position.
+        Physics.SyncTransforms();
         // Check if the player saw me.
         Vector3 origin = transform.position;
         Vector3 direction = (fulgorShadow.transform.position - origin).normalized;
@@ -147,7 +176,6 @@ public class SpellFulgor : NetworkBehaviour {
         }
 
 
-        fulgorShadow.GetComponent<FulgorShadow>().ShadowTrigger();
         fulgorShadow.GetComponent<FulgorShadow>().SetState(true);
         yield return null;
         fulgorShadow.GetComponent<FulgorShadow>().SetShadowLookAt(false);
@@ -168,7 +196,7 @@ public class SpellFulgor : NetworkBehaviour {
 
     private void TriggerCurse(bool state) {
         foreach(CursedObject objectee in gameObject.transform.parent.parent.parent.GetComponent<ToolController>().cursedObjectsWithinRange) {
-            objectee.DisplayCurse(CursedObject.CurseType.FulgorTrait, state);
+            if(objectee != null) objectee.DisplayCurse(CursedObject.CurseType.FulgorTrait, state);
         }
     }
 
@@ -176,6 +204,7 @@ public class SpellFulgor : NetworkBehaviour {
         flashOnCooldown = true;
         yield return new WaitForSeconds(sprintDuration);
         flashOnCooldown = false;
+        cooldownRoutine = null;
     }
 
     public void CameraUIUpdate() {
@@ -185,7 +214,10 @@ public class SpellFulgor : NetworkBehaviour {
     }
 
     private IEnumerator WaitForNetworkSceneLoad() {
-        if(!IsServer && SceneManager.GetActiveScene().isLoaded)
+        MultiplayerManager manager = MultiplayerManager.Instance;
+        bool loadingMatchFromHub = manager != null && manager.IsMatchTransitioning &&
+            SceneManager.GetActiveScene().name == manager.hubSceneName;
+        if(SceneManager.GetActiveScene().isLoaded && !loadingMatchFromHub)
             yield break;
 
         bool sceneLoaded = false;

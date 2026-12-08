@@ -38,6 +38,8 @@ public class SpellStellae : NetworkBehaviour {
     public Transform magicFollowPoint, luxTransformPoint;
     public GameObject luxSpell, stellaeParticlesParent;
     public HashSet<Collider> collidersInside = new HashSet<Collider>();
+    private readonly List<Collider> expiredClues = new List<Collider>();
+    private Coroutine suckRoutine;
     [SerializeField] private List<Collider> collidersInsideDebug = new List<Collider>();
 
     // ============
@@ -67,6 +69,7 @@ public class SpellStellae : NetworkBehaviour {
 
         // Apply the current state on every instance, including late joiners.
         ApplyFlashlightEffects(stellaeBeamShooting.Value);
+        StellaeChargingEffects(false, stellaeCharging.Value);
 
         // Only the owning player needs to register with their UI manager.
         if(IsOwner) {
@@ -87,8 +90,9 @@ public class SpellStellae : NetworkBehaviour {
         }
 
         PositionConstraint constraint = stellaeParticlesParent.GetComponent<PositionConstraint>();
+        // A reused player must not keep a constraint source from its previous
+        // Lux light when a new network session starts.
         List<ConstraintSource> sources = new List<ConstraintSource>();
-        constraint.GetSources(sources);
         ConstraintSource newSource = new ConstraintSource();
         newSource.sourceTransform = luxScript.spawnedLightInstance.transform;
         newSource.weight = 1.0f;
@@ -102,6 +106,7 @@ public class SpellStellae : NetworkBehaviour {
     }
 
     public override void OnNetworkDespawn() {
+        ClearClues();
         stellaeBeamShooting.OnValueChanged -= OnFlashlightChanged;
         stellaeCharging.OnValueChanged -= StellaeChargingEffects;
         SceneManager.sceneLoaded -= OnSceneLoaded;
@@ -152,17 +157,17 @@ public class SpellStellae : NetworkBehaviour {
     
     private void OnDisable() {
         SetLightToLuxMode();
-
-        if(!IsOwner)
-            return;
-
-        SetFlashlightServerRpc(false);
-
-        foreach(var thing in collidersInside) {
-            thing.GetComponent<StellaeClue>().PlayerWithAlgorLeft();
+        ClearClues();
+        if(IsSpawned) {
+            if(IsServer) {
+                stellaeBeamShooting.Value = false;
+                stellaeCharging.Value = false;
+            }
+            else if(IsOwner) {
+                SetFlashlightServerRpc(false);
+                ChangeChargingServerRpc(false);
+            }
         }
-        collidersInside.Clear();
-        ChangeChargingServerRpc(false);
         sourceCharging.Stop();
         sourceMainEnergy.Stop();
     }
@@ -276,12 +281,14 @@ public class SpellStellae : NetworkBehaviour {
     }
 
     private void Update() {
+        if(!IsSpawned) return;
+        PruneClues();
         collidersInsideDebug.Clear();
         collidersInsideDebug.AddRange(collidersInside);
 
         // We don't start charging if entering a clue with full charge. But if the player expends, while inside, this catches that and charges.
-        if(!stellaeCharging.Value && stellaeBeamShooting.Value && collidersInside.Count > 0 && staminaRemaining != sprintDuration)
-            StartCoroutine(StellaeSuckRoutine());
+        if(IsOwner && !stellaeCharging.Value && stellaeBeamShooting.Value && collidersInside.Count > 0 && staminaRemaining != sprintDuration)
+            BeginAbsorbing();
 
         if(!IsOwner) {
             return;
@@ -325,39 +332,85 @@ public class SpellStellae : NetworkBehaviour {
     }
 
     private void OnTriggerEnter(Collider other) {
-        if(!IsOwner)
+        TrackClue(other);
+    }
+
+    private void OnTriggerStay(Collider other) {
+        TrackClue(other);
+    }
+
+    private void TrackClue(Collider other) {
+        // The server reveals clues; the owner also tracks overlaps for local energy/UI.
+        if(!IsSpawned || (!IsServer && !IsOwner) || !isActiveAndEnabled)
             return;
 
         if(other.CompareTag("StellaeClue")) {
-            collidersInside.Add(other);
-            other.GetComponent<StellaeClue>().PlayerWithAlgorEntered();
-            other.GetComponent<StellaeClue>().stellaeScript = this;
-
-            if(collidersInside.Count > 0) {
-                if(staminaRemaining != sprintDuration)
-                    StartCoroutine(StellaeSuckRoutine());
-            }
+            StellaeClue clue = other.GetComponent<StellaeClue>();
+            if(clue == null || !clue.IsSpawned || !collidersInside.Add(other)) return;
+            if(IsServer) clue.PlayerWithAlgorEntered();
+            if(IsOwner && staminaRemaining != sprintDuration)
+                BeginAbsorbing();
         }
     }
 
     public void RemoveAtCollider(Collider other) {
-        collidersInside.Remove(other);
-        other.GetComponent<StellaeClue>().PlayerWithAlgorLeft();
+        if(!collidersInside.Remove(other)) return;
+        if(IsServer && other != null) {
+            StellaeClue clue = other.GetComponent<StellaeClue>();
+            if(clue != null && clue.IsSpawned) clue.PlayerWithAlgorLeft();
+        }
 
         if(collidersInside.Count == 0) {
-            ChangeChargingServerRpc(false);
+            CancelAbsorbing();
+            if(IsSpawned && IsServer)
+                stellaeCharging.Value = false;
+            if(IsSpawned && IsOwner)
+                ChangeChargingServerRpc(false);
         }
+    }
+
+    private void BeginAbsorbing() {
+        if(suckRoutine == null && !stellaeCharging.Value)
+            suckRoutine = StartCoroutine(StellaeSuckRoutine());
+    }
+
+    private void CancelAbsorbing() {
+        if(suckRoutine != null) StopCoroutine(suckRoutine);
+        suckRoutine = null;
+    }
+
+    private void PruneClues() {
+        expiredClues.Clear();
+        foreach(Collider col in collidersInside) {
+            if(col == null || !col.enabled || !col.gameObject.activeInHierarchy ||
+                col.GetComponent<StellaeClue>() == null || !col.GetComponent<StellaeClue>().IsSpawned)
+                expiredClues.Add(col);
+        }
+        foreach(Collider col in expiredClues) RemoveAtCollider(col);
+    }
+
+    private void ClearClues() {
+        CancelAbsorbing();
+        foreach(Collider col in collidersInside) {
+            if(IsServer && col != null) {
+                StellaeClue clue = col.GetComponent<StellaeClue>();
+                if(clue != null && clue.IsSpawned) clue.PlayerWithAlgorLeft();
+            }
+        }
+        collidersInside.Clear();
     }
 
     private IEnumerator StellaeSuckRoutine() {
         yield return new WaitForSeconds(2f);
-        if(collidersInside.Count > 0) {
+        suckRoutine = null;
+        PruneClues();
+        if(IsSpawned && IsOwner && isActiveAndEnabled && collidersInside.Count > 0 && staminaRemaining < sprintDuration) {
             ChangeChargingServerRpc(true);
         }
     }
 
     private void OnTriggerExit(Collider other) {
-        if(!IsOwner)
+        if(!IsSpawned || (!IsServer && !IsOwner))
             return;
 
         if(other.CompareTag("StellaeClue")) {
@@ -367,7 +420,7 @@ public class SpellStellae : NetworkBehaviour {
 
     [ServerRpc]
     public void ChangeChargingServerRpc(bool state) {
-        stellaeCharging.Value = state;
+        stellaeCharging.Value = state && isActiveAndEnabled;
     }
 }
 

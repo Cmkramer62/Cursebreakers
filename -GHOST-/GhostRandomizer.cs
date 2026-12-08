@@ -198,8 +198,13 @@ public class GhostRandomizer : NetworkBehaviour {
 
         // Fulgor (Ghost Shadow) Clue Activation
         else if(curseToEmit == (int)CursedObject.CurseType.FulgorTrait) {
-            fulgorShadow.SetActive(true);
+            if(fulgorShadow == null) {
+                FulgorShadow shadow = FindAnyObjectByType<FulgorShadow>(FindObjectsInactive.Include);
+                if(shadow != null) fulgorShadow = shadow.gameObject;
+            }
+            if(fulgorShadow == null) return;
             fulgorShadow.GetComponent<FulgorShadow>().keepOn = true;
+            fulgorShadow.SetActive(true);
         }
 
         // Algor (Ice Crystals) Clue Activation

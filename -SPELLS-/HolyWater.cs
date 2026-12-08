@@ -20,8 +20,8 @@ public class HolyWater : NetworkBehaviour {
     [SerializeField] private AudioClip[] waterSplashClips;
 
     public void OnEnable() {
-        if(IsServer) transform.parent.parent.parent.GetComponent<ToolController>().CheckHolyWater();
-        if(active.Value) steamParticle.Play();
+        if(IsSpawned && IsServer) GetComponentInParent<ToolController>().CheckHolyWater();
+        TurnSteam(active.Value);
         /*
                 if(active.Value) {
                     steamParticle.Pause();
@@ -40,18 +40,27 @@ public class HolyWater : NetworkBehaviour {
         gameObject.SetActive(false);
     }
 
+    public override void OnNetworkDespawn() {
+        active.OnValueChanged -= OnHolyChanged;
+        TurnSteam(false);
+    }
+
+    private void OnDisable() {
+        TurnSteam(false);
+    }
+
     public void OnHolyChanged(bool oldValue, bool newValue) {
         TurnSteam(newValue);
     }
 
     public void TurnSteam(bool state) {
-        if(state) steamParticle.Play();
+        if(state && isActiveAndEnabled) steamParticle.Play();
         else steamParticle.Stop();
     }
 
 
     private void Update() {
-        if(!IsOwner) {
+        if(!IsSpawned || !IsOwner) {
             return;
         }
 
@@ -64,8 +73,10 @@ public class HolyWater : NetworkBehaviour {
 
     [ServerRpc]
     private void ThrowHolyWaterServerRpc() {
-        // Visuals.
-        ThrowHolyWaterClientRpc();
+        // Select once so every listener hears the same splash variation and pitch.
+        AudioClip[] clips = GetSplashClips();
+        int clipIndex = clips != null && clips.Length > 0 ? Random.Range(0, clips.Length) : -1;
+        ThrowHolyWaterClientRpc(clipIndex, Random.Range(.9f, 1.1f));
 
         // Physics detection.
         ThrowHolyWater();
@@ -73,14 +84,26 @@ public class HolyWater : NetworkBehaviour {
     }
 
     [ClientRpc]
-    private void ThrowHolyWaterClientRpc() {
+    private void ThrowHolyWaterClientRpc(int clipIndex, float pitch) {
         // animation of chalice.
         // sound effects.
         // spawn water particles. They have collision enabled.
         sprayParticle.Play();
         chaliceAnimator.Play("Holy Water Throw Anim");
-        //source.pitch = Random.Range(.9f, 1.1f);
-        //source.PlayOneShot(waterSplashClips[Random.Range(0, waterSplashClips.Length)]);
+        AudioClip[] clips = GetSplashClips();
+        if(source != null && clips != null && clipIndex >= 0 && clipIndex < clips.Length && clips[clipIndex] != null) {
+            source.pitch = pitch;
+            source.PlayOneShot(clips[clipIndex]);
+        }
+    }
+
+    private AudioClip[] GetSplashClips() {
+        // Preserve the splash sounds already authored on the projectile prefab.
+        HolyWaterProjectile projectile = holyWaterProjectilePrefab != null
+            ? holyWaterProjectilePrefab.GetComponent<HolyWaterProjectile>() : null;
+        if(projectile != null && projectile.SplashClips != null && projectile.SplashClips.Length > 0)
+            return projectile.SplashClips;
+        return waterSplashClips;
     }
 
     private void ThrowHolyWater() {
